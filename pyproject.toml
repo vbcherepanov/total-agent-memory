@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "total-agent-memory"
-version = "15.0.2"
+version = "15.0.3"
 description = "Persistent local memory MCP server for Claude Code, Codex CLI, Cursor and any MCP client: 79 tools — temporal knowledge graph, procedural memory, episodic memory, AST codebase ingest, pre-edit guard, auto-consolidating error capture"
 readme = "README.md"
 license = "MIT"
@@ -33,7 +33,7 @@ dependencies = [
     # ingest_codebase() parses source with tree-sitter. Without this the
     # ingester silently degrades to whole-file chunks, which is not what the
     # README advertises — so it is a hard dependency, not an extra (2 MB wheel).
-    "tree-sitter-language-pack>=1.25",
+    "tree-sitter-language-pack>=1.25,<2",
     "charset-normalizer>=3,<4",
     "pypdf>=6.21,<7",
     "psutil>=7,<8",

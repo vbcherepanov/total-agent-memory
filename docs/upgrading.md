@@ -63,7 +63,7 @@ git pull
 Pull or start the newer image tag and keep the same data volume:
 
 ```bash
-docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.2
+docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.3
 ```
 
 The Compose installation is described in [installation](installation.md#docker).

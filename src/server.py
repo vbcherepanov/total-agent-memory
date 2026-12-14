@@ -5247,7 +5247,9 @@ class Recall:
             if router_classification.entities:
                 result["routed_entities"] = router_classification.entities
 
-        cacheable = cacheable and not self.s.db.in_transaction and not semantic_diagnostics
+        # The snapshot path reads the revision again; None there means a usage flush held the connection.
+        cacheable = (cacheable and revision is not None and not self.s.db.in_transaction
+                     and not semantic_diagnostics)
         if cacheable:
             self._cache_revision = (self.s.db.total_changes, revision[1])
 

@@ -13,7 +13,7 @@ uvicorn>=0.30
 
 # AST codebase ingest (ingest_codebase / memory_graph_index). Degrades to
 # whole-file chunks when absent.
-tree-sitter-language-pack>=1.25
+tree-sitter-language-pack>=1.25,<2
 charset-normalizer>=3,<4
 pypdf>=6.21,<7
 psutil>=7,<8

@@ -6,5 +6,5 @@ Bumped manually on each release. Used by:
   - memory_stats
 """
 
-VERSION = "15.0.2"
-RELEASE_DATE = "2026-11-26"
+VERSION = "15.0.3"
+RELEASE_DATE = "2026-12-14"

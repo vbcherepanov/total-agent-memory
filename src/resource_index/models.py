@@ -152,6 +152,7 @@ class IndexResult:
     sample: tuple[ChunkSample, ...]
     files: tuple[FileSummary, ...]
     files_truncated: bool
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

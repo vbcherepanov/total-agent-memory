@@ -91,7 +91,7 @@ putting it into the process that serves your memory.
 ### Docker
 
 ```bash
-docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.2
+docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.3
 ```
 
 MCP over HTTP is on `:3737/mcp`, the dashboard on `:37737`. Always publish with
