@@ -72,7 +72,12 @@ def execute(db: CompatConnection, request: IndexRequest) -> dict:
                                    exclude=request.exclude, preview=request.action == IndexAction.PREVIEW,
                                    sample_limit=request.sample_limit,
                                    watch_policy=WatchPolicy(request.include, request.exclude, request.watch))
-            return asdict(result)
+            payload = asdict(result)
+            if result.warnings:
+                payload['warnings'] = list(result.warnings)
+            else:
+                del payload['warnings']
+            return payload
         case IndexAction.SEARCH:
             hits = service.search(request.path, request.project, request.query, request.limit)
             return {'path': str(request.path), 'project': request.project,

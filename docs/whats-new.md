@@ -5,6 +5,7 @@ Release summaries for the 14.x series and 15.0, newest first. The
 measurements and usage notes. Figures are as measured at that release, not for the
 current default; for current results see [benchmarks](benchmarks.md).
 
+- [15.0.3](#version-1503--code-indexing-on-fresh-installs-and-a-warning-when-the-parser-is-missing)
 - [15.0.2](#version-1502--the-plugin-connects-codex-docs-match-the-installer)
 - [15.0.1](#version-1501--team-server-fixes-and-a-cleaner-hard-delete)
 - [15.0.0](#version-1500--indexed-resources-warm-recall-checked-clients-snapshot-exports)
@@ -20,6 +21,27 @@ current default; for current results see [benchmarks](benchmarks.md).
 - [14.2.0](#version-1420--facts-that-change-over-time)
 - [14.1.0](#version-1410--what-is-new)
 - [14.0.0](#version-1400--what-is-new)
+
+## Version 15.0.3 — code indexing on fresh installs, and a warning when the parser is missing
+
+**Release date: 2026-12-14.** No migrations; upgrade the package or the image and restart the server.
+
+A fresh install resolved `tree-sitter-language-pack` 2.x, which has no `get_parser` (#70):
+
+- **The dependency is `>=1.25,<2`.** With 2.x installed, `ingest_codebase` stored source files as
+  plain text, without functions and classes, and reported them as indexed. To recover, run
+  `pip install "tree-sitter-language-pack<2"` or upgrade to 15.0.3, then run `ingest_codebase`
+  again; files that were indexed as text are parsed on the next run.
+- **`ingest_codebase` warns about it.** `action=index` and `action=preview` return a `warnings`
+  list when files were indexed as text because the parser was unavailable. It states how many
+  files of the whole run were affected, why, and what to install. Nothing is added when all files
+  were parsed.
+- **The log tells the cause.** A missing package and an installed version without `get_parser`
+  are reported differently; the second names the installed version and the supported range.
+- **Weekly CI run.** The tests also run every Monday, to catch a breaking release of an unpinned
+  dependency between commits.
+
+---
 
 ## Version 15.0.2 — the plugin connects, Codex docs match the installer
 

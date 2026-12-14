@@ -12,6 +12,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Weekly run catches breaking releases of unpinned dependencies between commits.
+  schedule:
+    - cron: '17 5 * * 1'
   workflow_dispatch:
 
 permissions:

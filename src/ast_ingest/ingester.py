@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Any, Iterable, get_args
@@ -175,16 +176,32 @@ def lang_for_path(path: str | os.PathLike) -> str | None:
 _parser_cache: dict[str, Any] = {}
 
 
+LANGUAGE_PACK_REQUIREMENT = "tree-sitter-language-pack>=1.25,<2"
+
+
+def parser_unavailable_reason() -> str | None:
+    """Explain why no parser can be built, or None when the language pack is usable."""
+    try:
+        import tree_sitter_language_pack as pack
+    except ImportError:
+        return f"tree-sitter-language-pack is not installed (supported: {LANGUAGE_PACK_REQUIREMENT})"
+    if hasattr(pack, "get_parser"):
+        return None
+    try:
+        installed = version("tree-sitter-language-pack")
+    except PackageNotFoundError:
+        installed = "unknown"
+    return (f"installed tree-sitter-language-pack {installed} has no get_parser "
+            f"(supported: {LANGUAGE_PACK_REQUIREMENT})")
+
+
 def _get_parser(language: str):
     if language in _parser_cache:
         return _parser_cache[language]
-    try:
-        from tree_sitter_language_pack import get_parser  # type: ignore
-    except ImportError as e:
-        raise RuntimeError(
-            "tree-sitter-language-pack not installed; "
-            "install with: pip install tree-sitter-language-pack"
-        ) from e
+    reason = parser_unavailable_reason()
+    if reason is not None:
+        raise RuntimeError(reason)
+    from tree_sitter_language_pack import get_parser  # type: ignore
     parser = get_parser(language)
     _parser_cache[language] = parser
     return parser

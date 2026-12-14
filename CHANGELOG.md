@@ -6,6 +6,15 @@ and versions use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [15.0.3] - 2026-12-14
+
+### Fixed
+
+- **`ingest_codebase` indexed code as plain text on a fresh install, and said nothing** (#70, by alex09x). `tree-sitter-language-pack` 2.0 removed `get_parser`, and the dependency had no upper bound, so a new install got 2.x. The ingester then stored every source file as text without symbols and reported the file as indexed; the test run in the README stopped at collection. The dependency is now `tree-sitter-language-pack>=1.25,<2` in `pyproject.toml` and `requirements.txt`. An install that already has 2.x recovers with `pip install "tree-sitter-language-pack<2"` or by upgrading to 15.0.3; run `ingest_codebase` again and the files that were indexed as text are parsed.
+- **`ingest_codebase` warns when files were indexed as plain text.** With `action=index` or `action=preview`, the result has a `warnings` list when the parser was unavailable. It gives the number of affected files in the whole run, not only in the listed sample, the reason, and the supported version range. The key is absent when every file was parsed.
+- The log line for an unavailable parser now tells a missing `tree-sitter-language-pack` from an installed version without `get_parser`, and names the installed version and the supported range.
+- CI also runs every Monday, so a release of an unpinned dependency that breaks the tests is found within a week and not by the next user.
+
 ### Added
 
 - `benchmarks/locomo_rerank_modes.py --relative-date-anchor ISO` pins the date that relative phrases in questions ("a few years ago") count back from. One LoCoMo question of 1,986 has such a phrase whose date window moves across the conversation dates, so its top ten were ordered differently on 17 and 28 November 2026; no metric changed. With the option a run gives the same rankings on any day.

@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Iterator
 
+from ast_ingest.ingester import LANGUAGE_PACK_REQUIREMENT, parser_unavailable_reason
 from memory_core.telemetry import counters, op_timer
 from resource_index.extraction import ResourceExtractor
 from resource_index.models import (
@@ -116,7 +117,20 @@ class ResourceIndex:
         counters.bump('resource_index_unchanged_files', len(unchanged))
         return IndexResult(root.id, str(path), project, revision, not preview, overview.total_files,
                            overview.total_chunks, len(changed), len(unchanged), removed,
-                           overview.by_status, overview.by_kind, sample, overview.files, overview.files_truncated)
+                           overview.by_status, overview.by_kind, sample, overview.files, overview.files_truncated,
+                           self._warnings(changed))
+
+    @staticmethod
+    def _warnings(files: list[ResourceFile]) -> tuple[str, ...]:
+        degraded = sum(1 for f in files if 'parser_unavailable' in f.detail)
+        if not degraded:
+            return ()
+        head = f'{degraded} file(s) were indexed as plain text, without symbol extraction, because the code parser'
+        reason = parser_unavailable_reason()
+        if reason is None:
+            return (f'{head} could not load a grammar for them; the server log names the language and the error.',)
+        return (f'{head} is unavailable: {reason}. Run pip install "{LANGUAGE_PACK_REQUIREMENT}" '
+                f'and run the index again.',)
 
     @op_timer('resource_search_ms')
     def search(self, path: Path, project: str, query: str, limit: int = 10) -> tuple[SearchHit, ...]:
