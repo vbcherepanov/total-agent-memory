@@ -26,7 +26,9 @@ jobs:
 
   native:
     needs: package
-    timeout-minutes: 40
+    # Homebrew has no bottles for Intel macOS, so `brew install tesseract` builds its
+    # dependencies from source there; that alone ran past the 40 minutes the other cells get.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 180 || 40 }}
     strategy:
       fail-fast: false
       matrix:

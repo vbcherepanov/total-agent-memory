@@ -741,6 +741,21 @@ def test_snapshot_provider_failure_preserves_fts_and_is_not_cached(snapshot_serv
     assert store.db.execute("SELECT count(*) FROM snapshot_embedding_cache").fetchone()[0] > 0
 
 
+def test_snapshot_search_survives_a_revision_lost_after_the_semantic_stage(snapshot_server, monkeypatch):
+    server, _, (first, _, _), _ = snapshot_server
+    known = server.recall._data_revision
+    reads = []
+
+    def revision_known_once():
+        reads.append(1)
+        return known() if len(reads) == 1 else None
+
+    monkeypatch.setattr(server.recall, "_data_revision", revision_known_once)
+    result = server.recall.search("cobalt", project="snapshot", as_of=T1, limit=1)
+    assert _ids(result) == {first}
+    assert len(reads) > 1
+
+
 def test_snapshot_cross_encoder_context_excludes_future_neighbors(snapshot_server):
     from memory_core.cross_rerank import session_window_texts
     from memory_core.retrieval import SearchScope
