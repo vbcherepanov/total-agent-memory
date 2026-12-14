@@ -26,9 +26,7 @@ jobs:
 
   native:
     needs: package
-    # Homebrew has no bottles for Intel macOS, so `brew install tesseract` builds its
-    # dependencies from source there; that alone ran past the 40 minutes the other cells get.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 180 || 40 }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -81,8 +79,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes tesseract-ocr tesseract-ocr-eng
+      # Homebrew has no bottles for Intel macOS: tesseract and its dependencies build from
+      # source there for over an hour. The Intel cells run without OCR; every other OS has it.
       - name: Install OCR on macOS
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.os != 'macos-15-intel'
         run: brew install tesseract
       - name: Install OCR on Windows
         if: runner.os == 'Windows'
@@ -117,8 +117,9 @@ jobs:
           TAM_MEDIA_REAL_ASR: '1'
           TAM_INDEX_MEDIA_OCR_LANGUAGES: eng
         run: |
-          tesseract --version
-          python -m pytest tests/test_store_owner.py tests/test_recall_staging.py tests/test_rerank_batch.py tests/test_rerank_cache.py tests/test_resource_watcher.py tests/test_resource_media.py -q --junitxml=native-v15-results.xml
+          media_tests=tests/test_resource_media.py
+          if [ "${{ matrix.os }}" = "macos-15-intel" ]; then media_tests=""; else tesseract --version; fi
+          python -m pytest tests/test_store_owner.py tests/test_recall_staging.py tests/test_rerank_batch.py tests/test_rerank_cache.py tests/test_resource_watcher.py $media_tests -q --junitxml=native-v15-results.xml
           python - <<'PY'
           import xml.etree.ElementTree as ET
           cases = ET.parse('native-v15-results.xml').getroot().findall('.//testcase')
