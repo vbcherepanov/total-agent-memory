@@ -1,10 +1,11 @@
-# What is new in 14.x and 15.0
+# What is new in 14.x and 15.x
 
-Release summaries for the 14.x series and 15.0, newest first. The
+Release summaries for the 14.x and 15.x series, newest first. The
 [CHANGELOG](../CHANGELOG.md) is the complete, authoritative record; this page adds the
 measurements and usage notes. Figures are as measured at that release, not for the
 current default; for current results see [benchmarks](benchmarks.md).
 
+- [15.1.0](#version-1510--less-noise-in-recall-extraction-that-survives-long-records-commands-that-show-what-an-install-is-doing)
 - [15.0.3](#version-1503--code-indexing-on-fresh-installs-and-a-warning-when-the-parser-is-missing)
 - [15.0.2](#version-1502--the-plugin-connects-codex-docs-match-the-installer)
 - [15.0.1](#version-1501--team-server-fixes-and-a-cleaner-hard-delete)
@@ -21,6 +22,20 @@ current default; for current results see [benchmarks](benchmarks.md).
 - [14.2.0](#version-1420--facts-that-change-over-time)
 - [14.1.0](#version-1410--what-is-new)
 - [14.0.0](#version-1400--what-is-new)
+
+## Version 15.1.0 — less noise in recall, extraction that survives long records, commands that show what an install is doing
+
+**Release date: 2026-12-23.** Migrations 060 to 062 (PostgreSQL 0023 to 0025) run at the first start; the index for search by part of a word is then built in the background.
+
+Measured on one ten-month-old store before this release: 62 % of the active records were inferred "transitive" facts, of which 17 of 19,322 had ever been returned by a search; the orphan-backfill job had queued 6,863 extractions in two weeks without reducing the number of unlinked graph nodes; and extraction failed on long records because the model's JSON answer was cut off.
+
+- **Recall returns less noise.** Automatic turn and session summaries are excluded by default (`include_auto=true` brings them back), `additional_solutions` is off by default, inferred transitive facts are no longer written, and the digest reports contradictions without retiring records. Each change has a setting that restores the old behaviour; see the [CHANGELOG](../CHANGELOG.md).
+- **Search by part of a word.** `set_wired` finds `set_wired_limit`; path fragments and error codes work the same way. On a synthetic store of 130,000 records the right record was in the first five for 40 of 40 such queries, against 9 of 40 before. The index adds about 2.3 times the size of the stored text. `MEMORY_SUBSTRING_SEARCH=off` disables the tier.
+- **Extraction handles long records.** Answers are requested by JSON schema on every provider, a long record is split and merged, and a failed attempt is no longer stored as an empty result. `MEMORY_QUEUE_CONCURRENCY` keeps several model requests in flight.
+- **The orphan-backfill job stops re-queuing the same records.** It remembers what it queued and has a daily cap.
+- **New commands.** `tam doctor` checks an install and prints the fix for each problem; `tam queue status|retry`; `tam update --check` and `tam update`; `tam uninstall`; `tam setup --dry-run` with backups of client configuration files; `tam import claude-code|codex|json|jsonl|csv`.
+- **Hooks do not store the content of sensitive files** (`.env`, keys, `.ssh`, `.aws` and similar), and secret redaction covers 45 more forms of credentials in text.
+- **Updates.** A weekly check works for every install method. Automatic installation is opt-in (`TAM_AUTO_UPDATE=1`), limited to patch and minor releases, and installs exactly the announced version after a database snapshot.
 
 ## Version 15.0.3 — code indexing on fresh installs, and a warning when the parser is missing
 

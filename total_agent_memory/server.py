@@ -64,6 +64,20 @@ def _daemon_cli():
     return cli
 
 
+def _maintenance_cli(command):
+    """`tam doctor`, `tam queue` and `tam update`; none of them adopts or migrates the install first."""
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
+    if command == "doctor":
+        from doctor import cli as doctor_cli
+        return doctor_cli.main
+    if command == "queue":
+        import queue_cli
+        return queue_cli.main
+    import update_cli
+    return update_cli.main
+
+
 def _forget_auto_cli():
     if _src not in sys.path:
         sys.path.insert(0, _src)
@@ -82,7 +96,7 @@ DISTRIBUTION = "total-agent-memory"
 HELP_FLAGS = ("-h", "--help", "help")
 VERSION_FLAGS = ("-V", "--version")
 SUBCOMMANDS = ("setup", "report", "daemon", "proxy", "redact-existing", "import", "export", "import-bundle",
-               "forget-auto")
+               "forget-auto", "doctor", "queue", "update", "uninstall")
 USAGE = """usage: tam [COMMAND] [ARGS...]
 
 With no command, tam starts the MCP server on stdio (MCP clients run it this way;
@@ -98,6 +112,10 @@ commands:
   export --encrypted     export the store to an encrypted bundle
   import-bundle          import an encrypted bundle
   forget-auto            delete records that hooks saved on their own
+  doctor                 check this install and say how to fix it
+  queue                  status|retry the background queues
+  update                 check for a newer release and install it
+  uninstall              remove services, client entries and hooks as a plan
 
 options:
   -h, --help             show this message and exit
@@ -151,6 +169,13 @@ def main_sync():
         sys.exit(stored_secrets.main(argv[1:]))
     if argv[:1] == ["daemon"]:
         sys.exit(_daemon_cli().main(argv[1:]))
+    if argv[:1] == ["uninstall"]:
+        if _src not in sys.path:
+            sys.path.insert(0, _src)
+        from setup_wizard import uninstall
+        sys.exit(uninstall.main(argv[1:]))
+    if argv[:1] in (["doctor"], ["queue"], ["update"]):
+        sys.exit(_maintenance_cli(argv[0])(argv[1:]))
     _adopt_existing_install()
     if argv[:1] in (["import"], ["export"], ["import-bundle"]):
         sys.exit(_portable_cli(argv[0])(argv[1:]))

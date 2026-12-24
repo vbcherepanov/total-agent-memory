@@ -178,7 +178,7 @@ def test_ide_codex_writes_codex_toml_with_env_overrides(sandbox_home: Path):
     assert 'MEMORY_TRIPLE_TIMEOUT_SEC = "120"' in content
     assert 'MEMORY_ENRICH_TIMEOUT_SEC = "90"' in content
     assert 'MEMORY_REPR_TIMEOUT_SEC = "120"' in content
-    assert 'MEMORY_TRIPLE_MAX_PREDICT = "512"' in content
+    assert 'MEMORY_TRIPLE_MAX_PREDICT = "1024"' in content
     # Fence markers for idempotent replace
     assert "# --- total-agent-memory MCP Server ---" in content
     assert "# --- End total-agent-memory ---" in content

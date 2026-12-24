@@ -16,7 +16,7 @@ Total Agent Memory (TAM) is a local memory server that gives AI coding agents lo
 - [importing.md](importing.md): bring in chat exports, mem0 data or Markdown notes; move the store between machines.
 - [shared-daemon.md](shared-daemon.md): one warm server for many client sessions (opt-in).
 - [upgrading.md](upgrading.md) and [UPGRADE_15.md](UPGRADE_15.md): updating; what changes when moving from 14.x to 15.0.0.
-- [whats-new.md](whats-new.md): release summaries for 14.x and 15.0.
+- [whats-new.md](whats-new.md): release summaries for 14.x and 15.x.
 - [dashboard-i18n.md](dashboard-i18n.md): dashboard languages and how one is chosen.
 
 ## Team server

@@ -200,7 +200,7 @@ def test_hook_request_validation():
     assert (req.query, req.project, req.session_id) == ("deploy steps", "api", "s")
     assert req.budget_chars == hook_recall.DEFAULT_BUDGET_CHARS and req.dedupe is True
     assert req.recall_arguments() == {"query": "deploy steps", "limit": hook_recall.DEFAULT_LIMIT,
-                                      "detail": "full", "project": "api"}
+                                      "detail": "full", "cognitive": False, "project": "api"}
     for bad in (b"[]", b"not json", b'{"query": ""}', b'{"query": "q", "budget_chars": 5}',
                 b'{"query": "q", "limit": true}', b'{"query": "q", "extra": 1}', b'{"query": "q", "dedupe": "y"}'):
         with pytest.raises(hook_recall.HookRequestError):

@@ -75,7 +75,7 @@ def test_install_writes_the_file_each_client_reads(home: Path, ide: str):
     if ide == "codex":
         table = tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]["memory"]
         _assert_entry(table, home)
-        assert table["required"] is True and table["env"]["MEMORY_TRIPLE_MAX_PREDICT"] == "512"
+        assert table["required"] is True and table["env"]["MEMORY_TRIPLE_MAX_PREDICT"] == "1024"
         assert table["env"]["MEMORY_MODE"] == "fast"
         assert (home / ".codex" / "skills" / "memory-protocol" / "SKILL.md").is_file()
         assert (home / ".agents" / "skills" / "memory" / "SKILL.md").is_file()

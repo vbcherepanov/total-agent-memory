@@ -65,7 +65,12 @@ sessions, in pipes or in CI. The first question is **Just me** or **Company serv
 * **Just me:** detects the clients above and registers the server with the ones you pick, then asks for the language and embedding preset and an optional LLM provider (keys are typed hidden). From a checkout it also offers the hooks and skills. At the end it starts the server once on a throwaway directory to check it.
 * **Company server:** sets the data directory, address, public URL and how the server runs (service unit, Docker Compose or `tam-team serve`), then creates the first superadmin, departments and the encrypted provider settings, and prints the admin's invite code once.
 
-Change anything later with `tam setup --reconfigure`. Installers and containers use
+Change anything later with `tam setup --reconfigure`. To see what a run would do to your
+client configs first, add `--dry-run` (also on `tam setup register`): it prints each config file and the
+entry that would be added, replaced or removed, and writes nothing. Real runs back up every existing
+config as `<name>.tam-backup-<UTC timestamp>` (the 5 newest are kept), read it back to check that only
+the `memory` entry changed, restore the backup if not, and refuse to touch a config that does not
+parse. Installers and containers use
 `tam setup --non-interactive ...` with flags. A team server started without an
 administrator prints a one-time setup code, and `/dashboard/` then shows the same setup as
 a web wizard. Details: [SETUP_WIZARD.md](SETUP_WIZARD.md). `tam --help` and `tam --version`
@@ -91,7 +96,7 @@ putting it into the process that serves your memory.
 ### Docker
 
 ```bash
-docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.3
+docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.1.0
 ```
 
 MCP over HTTP is on `:3737/mcp`, the dashboard on `:37737`. Always publish with
@@ -393,11 +398,32 @@ created yet", a warning rather than a failure. The smoke test works in any MCP c
 
 ## Uninstall
 
-- **macOS, Linux, WSL2:** `./install.sh --uninstall` removes the LaunchAgents or systemd units. It keeps the client's MCP entry and your data; to remove the entry, run `PYTHONPATH=<clone>/src python3 -m setup_wizard.register --unregister --client <ide>` or edit the client's config (`~/.claude.json` and the hooks in `~/.claude/settings.json` for Claude Code).
-- **Windows native:** `.\install.ps1 -Uninstall` stops and removes the Scheduled Tasks and the client's MCP entry and hooks, and keeps the venv and the database.
+```bash
+tam uninstall --dry-run      # print the plan; nothing is changed
+tam uninstall                # show the plan, ask, then run it
+tam uninstall --yes --json   # no prompt; print the plan and the result of every step as JSON
+```
 
-Both keep the memory directory (`~/.tam`, containing `memory.db`). Delete it yourself to drop
-your memories, and delete the clone to remove the venv.
+`tam uninstall` builds a plan for this platform and runs it step by step. A step that
+fails is reported and the rest still run; the exit code is non-zero if any step failed.
+
+| What | Removed |
+|---|---|
+| Background jobs | macOS LaunchAgents (`com.claude.memory.*`, `com.total-agent-memory.*`), Linux `systemd --user` units and timers (`claude-memory-*`), Windows Scheduled Tasks (`total-agent-memory-*`, `ClaudeTotalMemoryDashboard`). Only the ones that exist are listed. |
+| Client MCP entries | The `memory` entry in each client config (Claude Code, Claude Desktop, Codex, Cursor, Windsurf, Gemini CLI, Cline, Continue, OpenCode, Aider). Other servers and settings stay. The previous file is saved next to it as `<name>.tam-backup-<UTC timestamp>` (the 5 newest are kept). A config that does not parse is reported and left alone. |
+| Claude Code hooks | The TAM entries in `~/.claude/settings.json` (your own hooks stay, backup made), the hook scripts and runtime TAM copied into `~/.claude/hooks`, and the provenance marker. Skills are left; their names are generic. |
+| Virtual environment | `.venv` of a source checkout, or the one the npx connector created in the memory directory. If the command itself runs from that environment, the plan prints the `rm -rf` line for you to run afterwards. |
+| pip, pipx, uv, Homebrew, npm | Never run for you. The plan prints the exact command, for example `pipx uninstall total-agent-memory`. |
+
+Your memories are kept: the memory directory (`~/.tam`, containing `memory.db`) is not part of
+the plan. `--keep-data` states that explicitly. To delete the data as well, pass
+`--delete-data`; the command then asks you to type `DELETE`. `--yes` never confirms that
+question, so a script cannot delete memories by accident.
+
+`./install.sh --uninstall` (macOS, Linux, WSL2) and `.\install.ps1 -Uninstall` (Windows) still
+work; they remove only the background jobs (Windows: also the client entry and hooks) and keep
+everything else. To remove one client's entry by hand, use
+`tam setup register --unregister --client <id> [--dry-run]`.
 
 ## Troubleshooting
 

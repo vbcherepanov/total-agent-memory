@@ -13,12 +13,18 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from llm_provider import ProviderUnavailable
+from queue_drain import drain
 from queue_retry import (
     defer_row,
     ensure_queue_columns,
+    failed_breakdown,
     next_attempt_iso,
     now_iso,
+    STALE_PROCESSING_MINUTES,
+    claim_is_current,
     reclaim_stale_processing,
+    retry_failed_rows,
 )
 
 LOG = lambda msg: sys.stderr.write(f"[triple-queue] {msg}\n")
@@ -32,6 +38,10 @@ def _now() -> str:
 # Implementations typically wrap ConceptExtractor.extract_and_link(deep=True).
 ExtractorFn = Callable[[int, str], dict[str, Any]]
 
+# Linker callable signature: (knowledge_id, extraction_result_dict) -> None.
+# Persists what a pure extractor returned (ConceptExtractor.link).
+LinkerFn = Callable[[int, dict[str, Any]], Any]
+
 
 class TripleExtractionQueue:
     """Durable FIFO queue for deep (LLM) triple extraction."""
@@ -43,6 +53,8 @@ class TripleExtractionQueue:
     ) -> None:
         self.db = db
         self.max_attempts = max(1, max_attempts)
+        # Ids claimed by a drain of this instance that has not settled them yet.
+        self._in_flight: set[int] = set()
         ensure_queue_columns(db, "triple_extraction_queue")
 
     # ──────────────────────────────────────────────
@@ -77,23 +89,36 @@ class TripleExtractionQueue:
     # Claim / finalize
     # ──────────────────────────────────────────────
 
-    def reclaim_stale(self, stale_minutes: int = 30) -> int:
-        """Reset rows stuck in 'processing' (killed worker) to 'pending'; fail them past max_attempts."""
+    def reclaim_stale(self, stale_minutes: int = STALE_PROCESSING_MINUTES) -> int:
+        """Reset rows stuck in 'processing' (killed worker) to 'pending'; fail them past max_attempts.
+
+        Rows this process is still working on (`_in_flight`) are left alone.
+        """
         return reclaim_stale_processing(
-            self.db, "triple_extraction_queue", self.max_attempts, stale_minutes
+            self.db, "triple_extraction_queue", self.max_attempts, stale_minutes, self._in_flight
         )
+
+    def retry_failed(self) -> int:
+        """Re-queue every failed row (fresh attempts, last_error kept); returns the count."""
+        return retry_failed_rows(self.db, "triple_extraction_queue")
+
+    def failed_breakdown(self) -> dict[str, int]:
+        """Failed rows split into re-runs (data already exists) and rows without data."""
+        return failed_breakdown(self.db, "triple_extraction_queue")
 
     def defer(self, item_id: int, error: str) -> str:
         """Park an item whose LLM was unreachable; retried later without losing an attempt."""
         return defer_row(self.db, "triple_extraction_queue", item_id, error, self.max_attempts)
 
-    def claim_next(self) -> dict | None:
+    def claim_next(self, *, reclaim: bool = True) -> dict | None:
         """Atomically mark the oldest pending row as processing and return it.
 
-        Returns dict with id, knowledge_id, attempts. None if no pending work.
+        Returns dict with id, knowledge_id, attempts, claimed_at. None if no pending work.
+        `reclaim=False` skips the stale-row sweep (a drain sweeps once, up front).
         """
-        # Unblock queue if previous worker crashed mid-flight.
-        self.reclaim_stale()
+        if reclaim:
+            # Unblock queue if previous worker crashed mid-flight.
+            self.reclaim_stale()
         # SQLite lacks native SKIP LOCKED, but this process is single-threaded
         # per queue instance; reflection.agent runs sequentially.
         row = self.db.execute(
@@ -104,10 +129,11 @@ class TripleExtractionQueue:
         ).fetchone()
         if row is None:
             return None
+        claimed_at = _now()
         self.db.execute(
             "UPDATE triple_extraction_queue "
             "SET status = 'processing', claimed_at = ? WHERE id = ?",
-            (_now(), row["id"]),
+            (claimed_at, row["id"]),
         )
         self.db.commit()
         return {
@@ -115,6 +141,7 @@ class TripleExtractionQueue:
             "knowledge_id": row["knowledge_id"],
             "attempts": row["attempts"],
             "status": "processing",
+            "claimed_at": claimed_at,
         }
 
     def mark_done(self, item_id: int) -> None:
@@ -172,35 +199,77 @@ class TripleExtractionQueue:
         self,
         extractor: ExtractorFn,
         limit: int = 10,
+        *,
+        linker: LinkerFn | None = None,
+        concurrency: int = 1,
     ) -> dict[str, int]:
-        """Drain up to `limit` pending items, calling `extractor(kid, content)`
-        for each. Returns stats {processed, failed, skipped}."""
-        stats = {"processed": 0, "failed": 0, "skipped": 0}
+        """Drain up to `limit` pending items. Returns stats {processed, failed, skipped, deferred}.
 
-        for _ in range(limit):
-            item = self.claim_next()
-            if item is None:
-                break
+        Without `linker`, `extractor(kid, content)` does the whole job and may
+        use the SQLite connection, so items run one at a time.
 
+        With `linker`, `extractor` must be pure (LLM only): up to `concurrency`
+        calls run on worker threads and `linker(kid, result)` persists each
+        result on the calling thread. An extractor that raises
+        ProviderUnavailable parks the item and stops the drain; the row is
+        retried later without losing an attempt.
+        """
+        stats = {"processed": 0, "failed": 0, "skipped": 0, "deferred": 0, "lost_claims": 0}
+        self.reclaim_stale()
+
+        def claim() -> dict | None:
+            while True:
+                item = self.claim_next(reclaim=False)
+                if item is None:
+                    return None
+                row = self.db.execute(
+                    "SELECT content FROM knowledge WHERE id = ?", (item["knowledge_id"],)
+                ).fetchone()
+                if row is None:
+                    # Knowledge gone — drop silently
+                    self.mark_done(item["id"])
+                    stats["skipped"] += 1
+                    continue
+                item["content"] = row["content"] or ""
+                self._in_flight.add(item["id"])
+                return item
+
+        def compute(item: dict) -> dict[str, Any]:
+            return extractor(item["knowledge_id"], item["content"])
+
+        def settle(item: dict, result: dict[str, Any] | None, error: Exception | None) -> bool:
             kid = item["knowledge_id"]
-            content_row = self.db.execute(
-                "SELECT content FROM knowledge WHERE id = ?", (kid,)
-            ).fetchone()
-            if content_row is None:
-                # Knowledge gone — drop silently
-                self.mark_done(item["id"])
-                stats["skipped"] += 1
-                continue
-
-            try:
-                extractor(kid, content_row["content"] or "")
-                self.mark_done(item["id"])
-                stats["processed"] += 1
-            except Exception as e:  # noqa: BLE001 — we deliberately want to retry
-                LOG(f"extract failed for knowledge_id={kid}: {e}")
-                self.mark_failed(item["id"], str(e))
+            self._in_flight.discard(item["id"])
+            if not claim_is_current(self.db, "triple_extraction_queue", item["id"], item.get("claimed_at")):
+                LOG(f"claim lost for knowledge_id={kid}: row was reclaimed, result dropped")
+                stats["lost_claims"] += 1
+                return True
+            if isinstance(error, ProviderUnavailable):
+                LOG(f"extract deferred for knowledge_id={kid}: {error}")
+                self.defer(item["id"], str(error))
+                stats["deferred"] += 1
+                return False
+            if error is None and linker is not None:
+                try:
+                    linker(kid, result or {})
+                except Exception as link_error:  # noqa: BLE001 — retried like an extract failure
+                    error = link_error
+            if error is not None:
+                LOG(f"extract failed for knowledge_id={kid}: {error}")
+                self.mark_failed(item["id"], str(error))
                 stats["failed"] += 1
+                return True
+            if isinstance(result, dict) and result.get("partial"):
+                LOG(f"partial extraction kept for knowledge_id={kid} "
+                    f"(budget_exhausted={bool(result.get('budget_exhausted'))})")
+            self.mark_done(item["id"])
+            stats["processed"] += 1
+            return True
 
+        try:
+            drain(claim, compute, settle, limit, concurrency if linker is not None else 1)
+        finally:
+            self._in_flight.clear()
         return stats
 
     # ──────────────────────────────────────────────

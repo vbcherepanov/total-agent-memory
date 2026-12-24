@@ -607,9 +607,10 @@ def test_cognitive_additional_solutions_skip_excluded_tags(live, monkeypatch):
     solutions.append({"id": 99999, "content": "missing record", "tags": '[]'})
 
     class FakeEngine:
-        def on_query(self, query, project, *, scope=None):
+        def on_query(self, query, project, *, scope=None, include_solutions=True):
             return {"available_solutions": solutions}
 
+    monkeypatch.setenv("MEMORY_RECALL_ADDITIONAL_SOLUTIONS", "1")
     monkeypatch.setattr(server, "_get_v5", lambda name, db: FakeEngine())
     call(server, "memory_save", type="solution", project="p", content="Restart the nginx workers on host alpha-4")
     out, _ = call(server, "memory_recall", query="nginx workers alpha-4", project="p")

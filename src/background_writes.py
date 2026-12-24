@@ -88,21 +88,26 @@ def save_background_knowledge(
     created_at: str | None = None,
     extra: Mapping[str, Any] | None = None,
     queue_embedding: bool = True,
+    dedup_any_status: bool = False,
 ) -> SavedKnowledge | None:
     """Insert a knowledge row through the shared redaction/dedup/embedding path.
 
     Returns None when nothing is left to store (the content was empty or only
     private text). `extra` carries additional columns (e.g. ``last_confirmed``);
     values are bound as parameters, names are validated as identifiers and must
-    exist on the table.
+    exist on the table. Content dedup looks at active rows only; with
+    `dedup_any_status` a row of any status (superseded, merged, archived) with the
+    same content also counts, for writers whose output is derived and would
+    otherwise reappear after a cleanup.
     """
     clean = sanitize_text(content).strip()
     if not clean or clean == PRIVATE_PLACEHOLDER:
         return None
 
+    status_filter = "" if dedup_any_status else "AND COALESCE(status, 'active') = 'active' "
     existing = conn.execute(
         "SELECT id FROM knowledge WHERE project = ? AND type = ? AND content = ? "
-        "AND COALESCE(status, 'active') = 'active' ORDER BY id LIMIT 1",
+        f"{status_filter}ORDER BY id LIMIT 1",  # noqa: S608 - fixed fragment
         (project, ktype, clean),
     ).fetchone()
     if existing is not None:

@@ -205,7 +205,7 @@ def test_ctrl_c_during_apply_waits_for_a_complete_write(tmp_path, monkeypatch):
         if len(calls) == 1:
             # raise_signal runs the installed handler; on Windows os.kill(own pid) terminates the process.
             signal.raise_signal(signal.SIGINT)
-        real_write(change)
+        return real_write(change)
 
     monkeypatch.setattr(clients, 'write', interrupted_write)
     code, out = world.run(['--non-interactive', '--mode', 'personal', '--clients', 'claude-code,codex', '--no-hooks',

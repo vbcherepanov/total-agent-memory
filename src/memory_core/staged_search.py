@@ -30,6 +30,7 @@ class SearchRequest:
     defer_cross_rerank: bool = False
     tier_weights: dict[str, float] | None = None
     as_of: datetime | str | None = None
+    include_auto: bool = False
 
     def flight_key(self) -> str:
         options = asdict(self)

@@ -408,6 +408,9 @@
   "{count}× avg -{percent}%": "{count} 次，平均减少 {percent}%",
   "{pending} pending, {done} done": "{pending} 项待处理，{done} 项已完成",
   "{count} failed": "{count} 项失败",
+  "{count} failed: {reruns} re-runs, {nodata} without data": "{count} 项失败：{reruns} 项为重复运行，{nodata} 项无数据",
+  "Retry failed": "重试失败项",
+  "Could not re-queue: {error}": "无法重新入队：{error}",
   "{count} active knowledge": "{count} 条有效知识",
   "Representations: {percent}%": "多表征覆盖率：{percent}%",
   "Enrichment: {percent}%": "增强覆盖率：{percent}%",
@@ -478,5 +481,11 @@
   "timeout": "超时",
   "loop_detected": "检测到循环",
   "wrong_assumption": "错误假设",
-  "missing_context": "缺少上下文"
+  "missing_context": "缺少上下文",
+  "Additional solutions in search answers": "在搜索结果中附加解决方案",
+  "Adds solutions of the project that share a concept with the query, ordered by confidence. Default false.": "附加与查询共享同一概念的本项目解决方案，按置信度排序。默认为 false。",
+  "Never capture sensitive files": "从不捕获敏感文件",
+  "Hooks keep only the path, never the content, of .env, *.pem, id_rsa*, credentials.json and similar files. Default true.": "对于 .env、*.pem、id_rsa*、credentials.json 等文件，钩子只保留路径，不保留内容。默认为 true。",
+  "Extra paths never captured": "额外的不捕获路径",
+  "Comma separated globs, for example */secrets/*,*.vault, treated like the built-in names.": "以逗号分隔的 glob 模式，例如 */secrets/*,*.vault，与内置名称的处理方式相同。"
 }

@@ -17,6 +17,8 @@ from setup_wizard.prompts import Option
 from setup_wizard.steps import Action, Context, Plan, Step
 
 PERSONAL = frozenset(("personal",))
+CLIENT_CHANGES = "client_changes"
+REGISTER_LABEL = "Register the MCP server"
 VERIFY_TIMEOUT_SECONDS = 90
 STOP_TIMEOUT_SECONDS = 10
 GRACEFUL_EXIT_SECONDS = 15
@@ -105,12 +107,15 @@ def contribute_clients(ctx: Context, plan: Plan, answer: ClientsAnswer) -> None:
     def commit() -> list[str]:
         lines = []
         for change in changes:
-            clients.write(change)
+            outcome = clients.write(change)
             lines.append(f"Registered with {change.client.label}: {change.path}")
+            if outcome.backup:
+                lines.append(f"Backed up the previous {change.path.name} to {outcome.backup}")
             plan.next_steps.append(change.client.restart)
         return lines
 
-    plan.actions.append(Action("Register the MCP server", commit, prepare))
+    plan.actions.append(Action(REGISTER_LABEL, commit, prepare))
+    plan.internal[CLIENT_CHANGES] = changes
     plan.record["clients"] = answer.clients
 
 

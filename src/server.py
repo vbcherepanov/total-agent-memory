@@ -243,6 +243,8 @@ USE_BINARY_SEARCH = os.environ.get("USE_BINARY_SEARCH", "auto")  # auto|true|fal
 # dashscope is deliberately absent from the SentenceTransformer fallback in
 # Store.embed: a mandated model must fail loudly, not be silently replaced.
 HTTP_EMBED_MODES = ("openai", "cohere", "dashscope")
+# Legacy score of a substring hit before fusion (fuzzy hits score ratio * 0.6, below 0.6).
+SUBSTRING_SCORE = 0.3
 LOG = lambda msg: sys.stderr.write(f"[memory-mcp] {msg}\n")
 
 # ── Super Memory v5 modules (lazy init) ──
@@ -310,6 +312,7 @@ PRIVACY_TAG_RE = PRIVATE_BLOCK_RE
 class Store:
     is_postgres = False
     background_queues = True
+    substring_error: str | None = None  # why the substring index is off, when its creation or backfill failed
 
     def __init__(self, connection_factory: Callable[..., sqlite3.Connection] = sqlite3.Connection,
                  database: StoreDatabase | None = None, *, background_queues: bool = True,
@@ -395,6 +398,7 @@ class Store:
         self._apply_sql_migrations()
         self._backfill_rule_lower_bounds()
         self._check_fts()
+        self._check_substring_index()
 
     def _backfill_rule_lower_bounds(self):
         """Migration 040 adds rules.success_lower_bound; SQLite has no sqrt, so rated rules get it here."""
@@ -496,6 +500,8 @@ class Store:
         except Exception as e:
             LOG(f"enrichment worker init skipped: {e}")
             self._enrich_worker = None
+
+        self._substring_thread = self._start_substring_background()
 
     @property
     def embedder(self):
@@ -1434,7 +1440,8 @@ class Store:
                           "they are re-embedded in the background")}
 
     def _search_spaces(self, query, *, project=None, spaces=None, limit=10, kind="all", branch=None, scope=None,
-                       query_vector: "SnapshotVector | None" = None, _staged=False, _revision=None):
+                       query_vector: "SnapshotVector | None" = None, _staged=False, _revision=None,
+                       excluded_tags=()):
         from memory_core.embeddings import EmbeddingProvider
         from memory_core.telemetry import op_timer
         from memory_core.vector_math import (
@@ -1575,7 +1582,7 @@ class Store:
                     rankings.append(self._binary_search(
                         query_vectors[vector_key], n_candidates=max(limit, MIN_BINARY_CANDIDATES, min(MAX_BINARY_CANDIDATES, limit * BINARY_CANDIDATE_MULTIPLIER)), project=project,
                         n_results=limit, embedding_spaces=sorted(bucket_spaces), embedding_model=model,
-                        exact_small_pool=True, kind=kind, branch=branch,
+                        exact_small_pool=True, kind=kind, branch=branch, excluded_tags=excluded_tags,
                     ))
             except Exception as error:  # noqa: BLE001 — report failed spaces while other tiers remain usable
                 diagnostics.extend({"space": space, "code": "embed_failed", "error": str(error)}
@@ -1610,14 +1617,14 @@ class Store:
 
     def _binary_search(self, query_embedding, n_candidates=50, project=None, n_results=10,
                        embedding_spaces=None, embedding_model=None, exact_small_pool=False,
-                       kind="all", branch=None):
+                       kind="all", branch=None, excluded_tags=()):
         from memory_core.vector_math import EXACT_VECTOR_SCAN_LIMIT
         from memory_core.vector_search import VectorScope
 
         scope = VectorScope(
             dimension=len(query_embedding), project=project,
             spaces=tuple(sorted(embedding_spaces or ())), model=embedding_model,
-            kind=kind, branch=branch,
+            kind=kind, branch=branch, excluded_tags=tuple(excluded_tags),
         )
         return self._vector_search.search(
             query_embedding, scope, candidates=n_candidates, limit=n_results,
@@ -1854,6 +1861,69 @@ class Store:
                 recreate_knowledge_fts(self.db)
                 LOG("FTS5 recreated from scratch: OK")
 
+    def _check_substring_index(self):
+        """Make the trigram index usable and save-safe; never fail start-up, report why it is off.
+
+        The index is created empty (rows are indexed by `_start_substring_background`); an index
+        that cannot be created or does not answer leaves no triggers behind, so saves still work.
+        """
+        from memory_core.substring_index import ensure_index, unavailable_reason
+        self.substring_error = None
+        try:
+            ensure_index(self.db)
+        except sqlite3.Error as error:
+            self.substring_error = f"the substring index could not be created: {error}"
+            LOG(f"substring index not built: {error}")
+        reason = self.substring_error or unavailable_reason(self.db, is_postgres=False)
+        if reason:
+            LOG(f"substring search is off: {reason}")
+
+    def _start_substring_background(self):
+        """Index the rows that predate the substring index, in a daemon thread of this process.
+
+        Runs only where the other background queues do (`background_queues`), over its own
+        connection; the lease in knowledge_trigram_state keeps a second process (daemon) from
+        running the same backfill. On PostgreSQL it builds the GIN indexes without blocking writes.
+        Any failure is logged once and reported by `memory_stats`; it never reaches the caller.
+        """
+        import threading
+
+        from memory_core import substring_index
+        if not self.background_queues or self.substring_error:
+            return None
+        try:
+            if self.is_postgres:
+                if substring_index.available(self.db, is_postgres=True):
+                    return None
+            elif substring_index.is_complete(self.db) or not substring_index.available(self.db, is_postgres=False):
+                return None
+        except sqlite3.Error as error:
+            self.substring_error = f"the substring index state is unreadable: {error}"
+            LOG(self.substring_error)
+            return None
+
+        def _run():
+            conn = None
+            try:
+                conn = self._open_side_connection()
+                if self.is_postgres:
+                    from tam_db.pg_schema import ensure_trigram_indexes
+                    built = ensure_trigram_indexes(conn)
+                    LOG(f"substring index: built {built} pg_trgm index(es)")
+                else:
+                    outcome = substring_index.backfill(conn)
+                    LOG(f"substring index backfill: {outcome}")
+            except Exception as error:  # noqa: BLE001 - thread boundary: report and stop, search stays on LIKE
+                self.substring_error = f"the substring index could not be filled: {error}"
+                LOG(self.substring_error)
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        thread = threading.Thread(target=_run, name="tam-substring-index", daemon=True)
+        thread.start()
+        return thread
+
     def _apply_sql_migrations(self):
         """Idempotently apply all migrations/*.sql in sorted order.
 
@@ -1897,13 +1967,28 @@ class Store:
                 continue
             description = stem[len(version) + 1 :].replace("_", " ") or stem
             script = sql_path.read_text(encoding="utf-8")
+            from memory_core.substring_index import TRIGRAM_MIGRATION_MARKER, trigram_supported
+            if script.startswith(TRIGRAM_MIGRATION_MARKER) and not trigram_supported():
+                # No trigram tokenizer: record the version; ensure_index builds the table later.
+                script = "SELECT 1;"
             from memory_core.schema_migration import (
                 TRANSACTIONAL_SCHEMA_VERSION,
                 Migration,
+                MigrationFailed,
                 MigrationRunner,
             )
             if int(version) >= TRANSACTIONAL_SCHEMA_VERSION:
-                MigrationRunner(self.db).apply(Migration(version, description, script))
+                try:
+                    MigrationRunner(self.db).apply(Migration(version, description, script))
+                except MigrationFailed as error:
+                    if not script.startswith(TRIGRAM_MIGRATION_MARKER):
+                        raise
+                    # The substring index is optional: record the version without it and let
+                    # _check_substring_index retry the creation and report why it failed.
+                    LOG(f"Migration {version} failed ({error}); substring search starts off")
+                    MigrationRunner(self.db).apply(Migration(version, description, "SELECT 1;"))
+                    self.substring_error = f"the substring index could not be created: {error}"
+                    continue
                 LOG(f"Applied migration {version}: {description}")
                 continue
             try:
@@ -3860,7 +3945,7 @@ class Recall:
 
     def search(self, query, project=None, ktype="all", limit=10, detail="full", branch=None, fusion="rrf",
                rerank=False, diverse=False, embedding_space=None, _explain=False,
-               record_usage=True, defer_cross_rerank=False, tier_weights=None, as_of=None):
+               record_usage=True, defer_cross_rerank=False, tier_weights=None, as_of=None, include_auto=False):
         # v11 Phase 5 — total wall-clock for this search; recorded into
         # `memory_core.telemetry.counters['search_total_ms']`.
         try:
@@ -3878,7 +3963,7 @@ class Recall:
                     branch=branch, fusion=fusion, rerank=rerank, diverse=diverse,
                     embedding_space=embedding_space, _explain=_explain,
                     record_usage=usage, defer_cross_rerank=defer_cross_rerank,
-                    tier_weights=tier_weights, as_of=as_of,
+                    tier_weights=tier_weights, as_of=as_of, include_auto=include_auto,
                 )
 
         from config import get_recall_singleflight_enabled, get_recall_singleflight_wait_seconds
@@ -3889,7 +3974,7 @@ class Recall:
         key = (project, " ".join(str(query or "").casefold().split()), limit, ktype, detail, branch, fusion,
                bool(rerank), bool(diverse), self._space_key(embedding_space), bool(_explain),
                bool(defer_cross_rerank), tuple(sorted((str(k), float(v)) for k, v in (tier_weights or {}).items())),
-               str(as_of) if as_of is not None else None)
+               str(as_of) if as_of is not None else None, bool(include_auto))
         result, shared = self._flights.run(key, lambda: execute(record_usage),
                                            timeout=get_recall_singleflight_wait_seconds())
         if not shared:
@@ -3907,7 +3992,7 @@ class Recall:
         "MEMORY_USE_LLM_IN_HOT_PATH", "USE_ADVANCED_RAG", "MEMORY_TEMPORAL_INDEX", "MEMORY_TEMPORAL_FILTER",
         "MEMORY_EPISODE_TIER", "MEMORY_BOUNDED_RERANK", "MEMORY_SMART_ROUTER", "MEMORY_SMART_ROUTER_FORCE",
         "MEMORY_RELATIONAL_BOOST", "MEMORY_GRAPH_EXPAND", "MEMORY_GRAPH_HUB_DEGREE", "MEMORY_RECALL_EXCLUDE",
-        "MEMORY_RECALL_EXCLUDED_TAGS",
+        "MEMORY_RECALL_EXCLUDED_TAGS", "MEMORY_SUBSTRING_SEARCH", "MEMORY_SUBSTRING_MAX_TERMS",
     )
 
     @classmethod
@@ -3942,7 +4027,8 @@ class Recall:
 
     async def search_async(self, owner, query, project=None, ktype="all", limit=10, detail="full",
                            branch=None, fusion="rrf", rerank=False, diverse=False, embedding_space=None,
-                           _explain=False, record_usage=True, defer_cross_rerank=False, tier_weights=None, as_of=None):
+                           _explain=False, record_usage=True, defer_cross_rerank=False, tier_weights=None, as_of=None,
+                           include_auto=False):
         import copy
         from dataclasses import asdict
 
@@ -3954,7 +4040,8 @@ class Recall:
         if not owner.is_owner:
             raise RuntimeError("Staged recall must run on its Store owner")
         request = SearchRequest(query, project, ktype, limit, detail, branch, fusion, rerank, diverse,
-                                embedding_space, _explain, record_usage, defer_cross_rerank, tier_weights, as_of)
+                                embedding_space, _explain, record_usage, defer_cross_rerank, tier_weights, as_of,
+                                include_auto)
         options = asdict(request)
         revision = self._data_revision()
         if revision is None or self.s.db.in_transaction:
@@ -4006,8 +4093,12 @@ class Recall:
     def _search_steps(self, query, project=None, ktype="all", limit=10, detail="full",
                      branch=None, fusion="rrf", rerank=False, diverse=False,
                      embedding_space=None, _explain=False, record_usage=True,
-                     defer_cross_rerank=False, tier_weights=None, as_of=None, _staged=False):
+                     defer_cross_rerank=False, tier_weights=None, as_of=None, _staged=False,
+                     include_auto=False):
         """Underlying implementation; wrapped by `search` for telemetry.
+
+        `include_auto=True` lifts the default exclusion of the automatic-summary tags
+        (config.AUTO_SUMMARY_TAGS) for this call.
 
         `as_of` selects records active at that instant before retrieval and
         anchors relative dates in the query; None selects current active records.
@@ -4036,8 +4127,12 @@ class Recall:
         from memory_core.cross_rerank import shared_reranker
         from memory_core.retrieval import SearchScope
         from memory_core.telemetry import op_timer
+        from config import get_recall_excluded_tags, without_auto_summary_tags
+        excluded = get_recall_excluded_tags()
+        if include_auto:
+            excluded = without_auto_summary_tags(excluded)
         scope = SearchScope(project=project, kind=ktype, branch=branch,
-                            spaces=embedding_space, as_of=_parse_as_of(as_of))
+                            spaces=embedding_space, as_of=_parse_as_of(as_of), excluded_tags=excluded)
         snapshot_sql, snapshot_params = "k.status='active'", []
         if scope.as_of is not None:
             from memory_core.snapshot import Snapshot
@@ -4115,6 +4210,7 @@ class Recall:
             "tier_weights": _weights_sig,
             "as_of": anchor.isoformat() if anchor else None,
             "pipeline": self._pipeline_signature(),
+            "excluded_tags": ",".join(excluded),
         }
         cache_key = None
         if cacheable and not deferred and not _explain and self.s.cache is not None:
@@ -4123,7 +4219,8 @@ class Recall:
                                                fusion=fusion, rerank=rerank, diverse=diverse,
                                                embedding_space=",".join(_v11_spaces) if _v11_spaces else None,
                                                tier_weights=_weights_sig, cross_rerank=_v9_filters["cross_rerank"],
-                                               pipeline=_v9_filters["pipeline"], as_of=_v9_filters["as_of"])
+                                               pipeline=_v9_filters["pipeline"], as_of=_v9_filters["as_of"],
+                                               excluded_tags=_v9_filters["excluded_tags"])
         # _explain bypasses both caches: the payload includes ephemeral
         # tier rankings that are not part of the cached representation.
         if cacheable and not deferred and not _explain and _v9 is not None and _v9.l1.enabled:
@@ -4193,6 +4290,7 @@ class Recall:
 
         # Tier 1: FTS5 keyword search with BM25 scoring
         from memory_core.query_terms import fts_match_query
+        from memory_core.tag_exclusion import excluded_tags_predicate, fill_quota
         fts_q = fts_match_query(query)
         try:
             if not _tier_on("fts"):
@@ -4219,6 +4317,9 @@ class Recall:
                 ph = ",".join("?" * len(_v11_spaces))
                 conds.append(f"COALESCE(e.embedding_space, 'text') IN ({ph})")
                 params.extend(_v11_spaces)
+            tag_condition, tag_params = excluded_tags_predicate(excluded)
+            conds.append(tag_condition)
+            params.extend(tag_params)
             params.append(pool * 3)
             from memory_core.telemetry import op_timer
             with op_timer("retrieval_fts_ms"):
@@ -4323,7 +4424,7 @@ class Recall:
         can_embed = self.s._embed_mode != "none"
         semantic_tier = (prepared_semantic if prepared_semantic is not None else self.s._search_spaces(
             query, project=project, spaces=_v11_spaces, limit=pool * 3, kind=ktype, branch=branch,
-            **scope_kwargs,
+            excluded_tags=excluded, **scope_kwargs,
         )) if (can_embed or scope.as_of is not None) and _tier_on("semantic") else []
         from memory_core.retrieval import fetch_active_records
         semantic_records = fetch_active_records(
@@ -4362,7 +4463,7 @@ class Recall:
                             hyde_vector, project=project, n_results=pool * 2,
                             embedding_spaces=["text"],
                             embedding_model=self.s._active_embed_model_name(),
-                            kind=ktype, branch=branch,
+                            kind=ktype, branch=branch, excluded_tags=excluded,
                         )
                     hyde_records = fetch_active_records(
                         self.s.db, [kid for kid, _ in hyde_tier if kid not in results],
@@ -4394,12 +4495,21 @@ class Recall:
             if can_embed and _tier_on("multi_repr") and has_representations(self.s.db):
                 q_emb = _query_vector()
                 if q_emb:
-                    repr_hits, repr_winners = search_with_winners(
-                        self.s.db, q_emb, project=project, n_candidates=0, top_n=pool * 3,
-                        query_identity=query_vector_cache.get("identity"),
-                        cache=self.s._representation_cache,
-                        **scope_kwargs,
-                    )
+                    repr_winners: dict = {}
+
+                    def fetch_representations(window):
+                        hits, repr_winners_found = search_with_winners(
+                            self.s.db, q_emb, project=project, n_candidates=0, top_n=window,
+                            query_identity=query_vector_cache.get("identity"),
+                            cache=self.s._representation_cache,
+                            **scope_kwargs,
+                        )
+                        repr_winners.clear()
+                        repr_winners.update(repr_winners_found)
+                        return hits
+
+                    repr_hits = (fill_quota(fetch_representations, pool * 3, self.s.db, excluded)
+                                 if excluded else fetch_representations(pool * 3))
                     if repr_hits:
                         repr_records = fetch_active_records(
                             self.s.db, [kid for kid, _ in repr_hits if kid not in results],
@@ -4448,6 +4558,9 @@ class Recall:
                     if branch:
                         conds2.append("(k.branch=? OR k.branch='')")
                         params2.append(branch)
+                    tag_condition, tag_params = excluded_tags_predicate(excluded)
+                    conds2.append(tag_condition)
+                    params2.extend(tag_params)
                     params2.append(pool * 5)
                     candidates = self.s.q(f"""
                         SELECT * FROM knowledge k WHERE {' AND '.join(conds2)}
@@ -4471,6 +4584,55 @@ class Recall:
                     from memory_core.telemetry import counters
                     counters.bump("retrieval_fuzzy_errors")
                     logging.getLogger(__name__).exception("Fuzzy retrieval failed", extra={"tier": "fuzzy"})
+
+
+        # ── Tier 3b: substring (trigram index): part of a word, identifier, path or code ──
+        from config import get_substring_max_terms, get_substring_search_enabled
+        if _tier_on("substring") and get_substring_search_enabled():
+            from memory_core.substring_index import available, substring_terms
+            terms = substring_terms(query, fill=len(results) < limit, max_terms=get_substring_max_terms())
+            if terms and not self.s.substring_error and available(self.s.db, is_postgres=self.s.is_postgres):
+                with op_timer("retrieval_substring_ms"):
+                    try:
+                        from memory_core.substring_index import candidate_source
+                        source_sql, conds3, params3, order_sql = candidate_source(
+                            terms, is_postgres=self.s.is_postgres)
+                        conds3 = [*conds3, snapshot_sql]
+                        params3 = [*params3, *snapshot_params]
+                        if project:
+                            conds3.append("k.project=?")
+                            params3.append(project)
+                        if ktype != "all":
+                            conds3.append("k.type=?")
+                            params3.append(ktype)
+                        if branch:
+                            conds3.append("(k.branch=? OR k.branch='')")
+                            params3.append(branch)
+                        tag_condition, tag_params = excluded_tags_predicate(excluded)
+                        conds3.append(tag_condition)
+                        params3.extend(tag_params)
+                        params3.append(pool)
+                        substring_rows = self.s.q(f"""
+                            SELECT k.* FROM {source_sql} WHERE {' AND '.join(conds3)}
+                            ORDER BY {order_sql} LIMIT ?
+                        """, params3)
+                        substring_tier = []
+                        for rank, r in enumerate(substring_rows):
+                            hit_score = SUBSTRING_SCORE / (1 + rank)
+                            if r["id"] in results:
+                                if "substring" not in results[r["id"]]["via"]:
+                                    results[r["id"]]["via"].append("substring")
+                            else:
+                                results[r["id"]] = {"r": r, "score": hit_score, "via": ["substring"]}
+                            substring_tier.append(r["id"])
+                            if _explain:
+                                tier_scores.setdefault("substring", {})[int(r["id"])] = float(hit_score)
+                        if substring_tier:
+                            tier_rankings["substring"] = substring_tier
+                    except sqlite3.Error:
+                        from memory_core.telemetry import counters
+                        counters.bump("retrieval_substring_errors")
+                        logging.getLogger(__name__).exception("Substring retrieval failed", extra={"tier": "substring"})
 
 
         # ── Tier 4: Graph expansion ──
@@ -4698,11 +4860,8 @@ class Recall:
         # Operational tags like ``recovery`` or ``auto-extract`` mark records
         # that hold value for forensics but inflate recall noise. They remain
         # accessible via the dedicated ``memory_search_by_tag`` path.
-        try:
-            from config import get_recall_excluded_tags, has_excluded_tag
-            _ex = get_recall_excluded_tags()
-        except Exception:
-            _ex = tuple()
+        from config import has_excluded_tag
+        _ex = excluded
         if _ex:
             dropped: set[int] = set()
             for kid, item in list(results.items()):
@@ -5185,6 +5344,7 @@ class Recall:
                     "score": round(item["score"], 3), "via": item["via"],
                     "recall_count": r.get("recall_count", 0),
                     "decay": round(Store._decay_factor(r.get("last_confirmed", ""), DECAY_HALF_LIFE, r.get("type")), 3),
+                    "source": r.get("source") or "",
                 }
                 if "rrf_score" in item:
                     entry["rrf_score"] = round(item["rrf_score"], 6)
@@ -5218,6 +5378,7 @@ class Recall:
                     "score": round(item["score"], 3), "via": item["via"],
                     "recall_count": r.get("recall_count", 0),
                     "decay": round(Store._decay_factor(r.get("last_confirmed", ""), DECAY_HALF_LIFE, r.get("type")), 3),
+                    "source": r.get("source") or "",
                     "branch": r.get("branch", ""),
                     "embedding_space": _v11_es,
                 }
@@ -5303,6 +5464,7 @@ class Recall:
                 "semantic": _tier_pairs("semantic", "cos"),
                 "graph": _tier_pairs("graph", "score"),
                 "fuzzy": _tier_pairs("fuzzy", "ratio"),
+                "substring": _tier_pairs("substring", "score"),
                 "hyde": _tier_pairs("hyde", "score"),
                 "directives": _tier_pairs("directives", "score"),
                 "multi_query": _tier_pairs("multi_query", "score"),
@@ -5407,6 +5569,14 @@ class Recall:
             result.append({**sess, "session_number": num, "events": events, "knowledge": knowledge})
 
         return {"total_sessions": total, "returned": len(result), "sessions": result}
+
+    def _substring_status(self):
+        from config import get_substring_search_enabled
+        from memory_core.substring_index import status as substring_status
+        if not get_substring_search_enabled():
+            return {"enabled": False, "reason": "MEMORY_SUBSTRING_SEARCH is off"}
+        return substring_status(self.s.db, is_postgres=self.s.is_postgres,
+                                error=getattr(self.s, "substring_error", None))
 
     def stats(self):
         s = self.s
@@ -5520,6 +5690,7 @@ class Recall:
                 "health_score": round(max(0, 1.0 - (stale / max(active, 1)) * 0.5 - (never_recalled / max(active, 1)) * 0.3), 2),
             },
             "timeline_events": s.db.execute("SELECT COUNT(*) FROM timeline").fetchone()[0],
+            "substring_search": self._substring_status(),
             "v6_queues": queues,
             "v6_storage": {
                 "representations_rows": repr_count,
@@ -5780,6 +5951,14 @@ async def _tool_catalogue():
                                  "description": "Filter by extracted entity names (technology/person/project, case-insensitive)"},
                     "intent": {"type": "string",
                                "description": "Filter by classified intent (question|procedural|fact|decision|problem|solution|incident|plan)"},
+                    "cognitive": {"type": "boolean", "default": True,
+                                  "description": "Set false to skip the cognitive block (activated concepts, rules, "
+                                                 "past failures, skills); callers that read only `results` save its cost."},
+                    "include_auto": {"type": "boolean", "default": False,
+                                     "description": "Also search the automatic summaries (tags turn-autosave, "
+                                                    "session-autosave, context-recovery), which are left out by default "
+                                                    "because they outrank deliberate records. memory_search_by_tag and "
+                                                    "memory_timeline always reach them."},
                     "decisions_only": {"type": "boolean", "default": False,
                                        "description": "Return only structured decisions (v8.0): type=decision AND tags contain 'structured'. "
                                                       "Results include parsed schema payload under 'decision'."},
@@ -7476,6 +7655,13 @@ def _without_null_hit_fields(result):
     return {**result, "results": compact}
 
 
+def _recall_excluded_for(arguments) -> tuple[str, ...]:
+    """Tags a memory_recall call leaves out: the configured set, minus the auto summaries on include_auto."""
+    from config import get_recall_excluded_tags, without_auto_summary_tags
+    excluded = get_recall_excluded_tags()
+    return without_auto_summary_tags(excluded) if arguments.get("include_auto") else excluded
+
+
 def _drop_none(hit):
     return {key: value for key, value in hit.items() if value is not None} if isinstance(hit, dict) else hit
 
@@ -7576,6 +7762,8 @@ async def _dispatch_tool(name, a):
             search_limit = max(search_limit, FILL_SEARCH_LIMIT)
         # `as_of` is passed only when given, so the positional call shape stays as before.
         as_of_kwargs = {"as_of": a["as_of"]} if a.get("as_of") else {}
+        if a.get("include_auto"):
+            as_of_kwargs["include_auto"] = True
         search_args = (a["query"], a.get("project"), a.get("type", "all"), search_limit, search_detail,
                        a.get("branch"), a.get("fusion", "rrf"), a.get("rerank", False), a.get("diverse", False))
         if incident_filter is not None:
@@ -7626,14 +7814,17 @@ async def _dispatch_tool(name, a):
 
         # Enrich with CognitiveEngine associative activation.
         # Skip for index/timeline modes — those are intentionally minimal.
-        if mode_param == "search" and incident_filter is None:
+        if mode_param == "search" and incident_filter is None and a.get("cognitive", True):
             try:
                 ce = _get_v5("cognitive", store.db)
                 from memory_core.retrieval import SearchScope, fetch_active_records
                 solution_scope = SearchScope(
                     project=a.get("project"), kind=a.get("type", "all"), branch=a.get("branch"),
                     as_of=_parse_as_of(a.get("as_of")))
-                cognitive_ctx = ce.on_query(a["query"], a.get("project"), scope=solution_scope)
+                from config import get_recall_additional_solutions
+                solutions_enabled = get_recall_additional_solutions()
+                cognitive_ctx = ce.on_query(a["query"], a.get("project"), scope=solution_scope,
+                                            include_solutions=solutions_enabled)
                 # Append cognitive enrichment to result
                 enrichment = {}
                 if cognitive_ctx.get("activated_concepts"):
@@ -7642,7 +7833,7 @@ async def _dispatch_tool(name, a):
                     enrichment["relevant_rules"] = cognitive_ctx["relevant_rules"]
                 if cognitive_ctx.get("past_failures"):
                     enrichment["past_failures"] = cognitive_ctx["past_failures"]
-                if cognitive_ctx.get("available_solutions"):
+                if solutions_enabled and cognitive_ctx.get("available_solutions"):
                     # Deduplicate against already-returned results
                     existing_ids = set()
                     for group in result.get("results", {}).values():
@@ -7650,14 +7841,21 @@ async def _dispatch_tool(name, a):
                             existing_ids.add(item.get("id"))
                     from config import get_recall_excluded_tags, has_excluded_tag
                     _noise = get_recall_excluded_tags()
+                    from dataclasses import replace as _replace
+
+                    from cognitive.engine import GENERAL_PROJECT
+                    # The query's project and "general" only; without a project there is no scope to keep.
+                    allowed_projects = ({a["project"], GENERAL_PROJECT} if a.get("project") else None)
+                    any_project_scope = _replace(solution_scope, project=None)
                     solution_records = fetch_active_records(
                         store.db, [s["id"] for s in cognitive_ctx["available_solutions"]
-                                   if isinstance(s.get("id"), int)], scope=solution_scope)
+                                   if isinstance(s.get("id"), int)], scope=any_project_scope)
                     enrichment["additional_solutions"] = [
                         s for s in cognitive_ctx["available_solutions"]
                         if s.get("id") not in existing_ids
                         and (record := solution_records.get(s.get("id"))) is not None
-                        and solution_scope.allows(record, store.db)
+                        and (allowed_projects is None or record.get("project") in allowed_projects)
+                        and any_project_scope.allows(record, store.db)
                         and (solution_scope.as_of is not None or record.get("superseded_by") is None)
                         and not has_excluded_tag(record.get("tags", ""), _noise)
                     ][:5]
@@ -7682,13 +7880,13 @@ async def _dispatch_tool(name, a):
         if mode_param == "search" and a.get("expand_context"):
             try:
                 from context_expander import ContextExpander
-                from config import get_recall_excluded_tags, has_excluded_tag
+                from config import has_excluded_tag
                 from memory_core.retrieval import SearchScope, fetch_active_records
 
                 expansion_scope = SearchScope(
                     project=a.get("project"), kind=a.get("type", "all"), branch=a.get("branch"),
                     as_of=_parse_as_of(a.get("as_of")), incident=incident_filter)
-                excluded_tags = get_recall_excluded_tags()
+                excluded_tags = _recall_excluded_for(a)
 
                 seed_ids: list[int] = []
                 for group in result.get("results", {}).values():
@@ -7784,12 +7982,11 @@ async def _dispatch_tool(name, a):
             except Exception as e:
                 LOG(f"index_response error: {e}")
         elif mode_param == "context":
-            from config import get_recall_excluded_tags
             from memory_core.evidence_context import EvidenceContext
             from memory_core.evidence_pack import DEFAULT_EVIDENCE_CHARS
             from memory_core.evidence_window import ANSWER_GUIDANCE
             from memory_core.retrieval import SearchScope, flatten_results
-            evidence = EvidenceContext(store.db, get_recall_excluded_tags()).build(
+            evidence = EvidenceContext(store.db, _recall_excluded_for(a)).build(
                 flatten_results(result), query=a["query"],
                 scope=SearchScope(project=a.get("project"), kind=a.get("type", "all"), branch=a.get("branch"),
                                   as_of=_parse_as_of(a.get("as_of")), incident=incident_filter),
@@ -8870,10 +9067,23 @@ async def _dispatch_tool(name, a):
         n_after = store.db.execute(
             "SELECT COUNT(*) FROM knowledge_fts"
         ).fetchone()[0]
+        from memory_core.substring_index import trigram_supported
+        substring_rows = None
+        if trigram_supported():
+            try:
+                from memory_core.fts_schema import recreate_knowledge_trigram
+                recreate_knowledge_trigram(store.db)
+                substring_rows = int(store.db.execute("SELECT COUNT(*) FROM knowledge_trigram").fetchone()[0])
+                store.substring_error = None
+            except sqlite3.Error as e:
+                store.db.rollback()
+                store.substring_error = f"the substring index could not be rebuilt: {e}"
+                return J({"rebuilt": False, "error": f"substring index: {e}"})
         return J({
             "rebuilt": True,
             "rows_before": int(n_before),
             "rows_after": int(n_after),
+            "substring_rows": substring_rows,
         })
 
     elif name == "memory_rebuild_embeddings":
@@ -9718,10 +9928,18 @@ def _http_allowed_hosts(bind: str, environ: Mapping[str, str]) -> tuple[list[str
 
 
 def _http_pattern_match(value: str | None, patterns: list[str]) -> bool:
-    """Exact match or `name:*` (any port), as mcp's TransportSecurityMiddleware matches."""
+    """Exact match or `name:*` (any numeric port), compared case-insensitively as mcp 2.4 does.
+
+    Older mcp releases also accept an empty or non-numeric port after `name:`; the guard does not.
+    """
     if not value:
         return False
-    return value in patterns or any(p.endswith(":*") and value.startswith(p[:-1]) for p in patterns)
+    value = value.lower()
+    entries = {p.lower() for p in patterns}
+    if value in entries:
+        return True
+    base, colon, port = value.rpartition(":")
+    return bool(colon and port.isascii() and port.isdigit() and f"{base}:*" in entries)
 
 
 def _transport_security_kwargs(hosts: list[str], origins: list[str]) -> dict[str, object]:

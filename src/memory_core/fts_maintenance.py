@@ -4,7 +4,7 @@ import sqlite3
 
 from memory_core.telemetry import counters, op_timer
 
-FTS_TABLES = ("knowledge_fts", "atomic_facts_fts")
+FTS_TABLES = ("knowledge_fts", "knowledge_trigram", "atomic_facts_fts")
 
 
 def maintain_fts(

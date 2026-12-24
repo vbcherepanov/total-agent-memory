@@ -408,6 +408,9 @@
   "{count}× avg -{percent}%": "{count}× 平均 -{percent}%",
   "{pending} pending, {done} done": "保留中 {pending} 件、完了 {done} 件",
   "{count} failed": "失敗 {count} 件",
+  "{count} failed: {reruns} re-runs, {nodata} without data": "失敗 {count} 件：再実行 {reruns} 件、データなし {nodata} 件",
+  "Retry failed": "失敗分を再試行",
+  "Could not re-queue: {error}": "再キュー登録に失敗しました：{error}",
   "{count} active knowledge": "有効なナレッジ {count} 件",
   "Representations: {percent}%": "表現のカバー率: {percent}%",
   "Enrichment: {percent}%": "エンリッチメントのカバー率: {percent}%",
@@ -478,5 +481,11 @@
   "timeout": "タイムアウト",
   "loop_detected": "ループ検出",
   "wrong_assumption": "誤った前提",
-  "missing_context": "コンテキスト不足"
+  "missing_context": "コンテキスト不足",
+  "Additional solutions in search answers": "検索結果に追加の解決策を含める",
+  "Adds solutions of the project that share a concept with the query, ordered by confidence. Default false.": "クエリと概念を共有するプロジェクトの解決策を、信頼度の高い順に追加します。既定値は false です。",
+  "Never capture sensitive files": "機密ファイルを記録しない",
+  "Hooks keep only the path, never the content, of .env, *.pem, id_rsa*, credentials.json and similar files. Default true.": "フックは .env、*.pem、id_rsa*、credentials.json などのファイルについて、パスだけを残し、内容は記録しません。既定値は true です。",
+  "Extra paths never captured": "記録しない追加のパス",
+  "Comma separated globs, for example */secrets/*,*.vault, treated like the built-in names.": "カンマ区切りの glob パターン（例: */secrets/*,*.vault）。組み込みの名前と同じように扱われます。"
 }

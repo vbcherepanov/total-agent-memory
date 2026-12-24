@@ -249,3 +249,151 @@ def test_plain_credential_assignments_and_bearer_values_are_redacted(text, secre
 ])
 def test_prose_with_credential_words_still_survives(text):
     assert redact_secrets(text) == (text, False)
+
+
+# Fake values only; the host is a documentation address (TEST-NET-3) and the private range is spelled in pieces.
+PW = "Zq7" + "-fake-" + "Pw9x"
+LEAKS = [
+    # 1. URL credentials: no user name, raw "@" and "/" in the password
+    (f"REDIS_URL=redis://:{PW}@cache:6379/0", PW, "@cache:6379/0"),
+    ("postgres://app:p@ss" + "W0rd@db:5432/shop", "W0rd", "@db:5432/shop"),
+    ("postgres://app:p@ss" + "W0rd@db:5432/shop?mail=a@b.example", "W0rd", "@db:5432/shop"),
+    ("amqp://guest:pa/ss" + "W0rd@mq:5672/vh", "W0rd", "@mq:5672/vh"),
+    ("see https://app:pw" + "Q9@host.example/p?mail=a@b.example now", "pwQ9", "host.example/p"),
+    # 2. env-style names with a prefix or suffix
+    (f"OPENAI_API_KEY={PW}", PW, "OPENAI_API_KEY="),
+    (f"export GH_TOKEN={PW}", PW, "GH_TOKEN="),
+    (f"DB_PASS={PW}", PW, "DB_PASS="),
+    (f"PGPASSWORD={PW} psql -h db -U app", PW, "psql -h db -U app"),
+    (f"MYSQL_ROOT_PASSWORD: {PW}", PW, "MYSQL_ROOT_PASSWORD"),
+    (f"X_SECRET={PW}", PW, "X_SECRET="),
+    (f"AUTH_TOKEN={PW}", PW, "AUTH_TOKEN="),
+    (f"githubToken: {PW}", PW, "githubToken"),
+    # 3. JSON / YAML / dict inside plain text, quoted values with spaces
+    (f'config {{"password": "{PW}", "user": "app"}}', PW, '"user": "app"'),
+    (f"cfg = {{'api_key': '{PW}'}}", PW, "'api_key'"),
+    ('password: "two ' + 'words here"', "words", "password"),
+    ('password="two ' + 'words" next', "words", " next"),
+    (f"DB_PASSWORD='{PW} x'", PW, "DB_PASSWORD"),
+    # 4. command lines
+    (f"mysql -pHunter{PW}", PW, "mysql -p"),
+    (f"mysql -u root -p{PW} -e 'select 1'", PW, "-u root"),
+    (f"mysqldump -h db -u app -p{PW} shop", PW, "shop"),
+    (f"sshpass -p {PW} ssh host.example", PW, "ssh host.example"),
+    (f"sshpass -p '{PW}' ssh host", PW, "ssh host"),
+    (f"mongosh --host db -u app -p {PW}", PW, "-u app"),
+    (f"redis-cli -h cache -a {PW} ping", PW, "ping"),
+    (f"ldapsearch -x -D cn=admin -w {PW} -b dc=x", PW, "-b dc=x"),
+    (f"docker login -u app -p {PW} registry.example", PW, "registry.example"),
+    (f"run --password {PW} --verbose", PW, "--verbose"),
+    (f"run --password={PW} --verbose", PW, "--verbose"),
+    (f"run --token {PW}", PW, "run --token"),
+    (f"run --auth-token {PW}", PW, "run --auth-token"),
+    (f"curl -u deploy:{PW} https://ci.example/api", PW, "deploy"),
+    (f'curl -s -H "X-Api-Key: {PW}" https://api.example/v1', PW, "https://api.example/v1"),
+    (f"curl --user deploy:{PW} https://ci.example", PW, "deploy"),
+    # 5. user:password@host:port without a scheme
+    (f"jdbc user:{PW}@" + "10." + "0.0.1:3306/db", PW, "user:"),
+    (f"dsn app:{PW}@db.internal.example:5432/shop", PW, "db.internal.example:5432"),
+    (f"mysql app:{PW}@tcp(db:3306)/shop", PW, "tcp(db:3306)"),
+    (f"dsn app:{PW}@203.0.113.9", PW, "203.0.113.9"),
+    # 6. prose, Russian and English
+    (f"пароль: {PW}", PW, "пароль"),
+    (f"пароль - {PW}", PW, "пароль"),
+    (f"Пароль: {PW}.", PW, "Пароль"),
+    (f"логин/пароль: admin / {PW}", PW, "admin"),
+    (f"Логин / пароль - root / {PW}", PW, "root"),
+    (f"the password is {PW} for now", PW, "for now"),
+    (f"pass: {PW}", PW, "pass"),
+    (f"токен: {PW}", PW, "токен"),
+    (f"ключ API: {PW}", PW, "ключ API"),
+    (f"API ключ - {PW}", PW, "API ключ"),
+]
+
+UNCHANGED = [
+    "the password is stored in the vault",
+    "пароль хранится в 1Password",
+    "token bucket",
+    "pass the argument",
+    "docker run -p 8080:80 nginx",
+    "ssh -p 2222 host.example",
+    "mkdir -p dir/sub",
+    "git log -p",
+    "mysql -p shop",
+    "redis-cli -p 6379 ping",
+    "password_hash",
+    "password: ********",
+    "password=<your password>",
+    "password=<redacted>",
+    "${DB_PASSWORD}",
+    'os.environ["DB_PASSWORD"]',
+    "password = get_password()",
+    "password: ${{ secrets.DB }}",
+    "DB_PASSWORD=$DB_PASSWORD",
+    "token_count=512",
+    "max_tokens=2048",
+    "max_token=1024",
+    "token: 512",
+    "api_key=None",
+    "api_key = os.getenv('API_KEY')",
+    "secret_redaction.py",
+    "see src/secret_redaction.py: line 12",
+    "secretary: Anna",
+    "пароль - обязательное поле",
+    "ключ - значение",
+    "token: validation",
+    "run --password flag instead",
+    "the --token option is required",
+    "see https://example.com:8080/docs/me@host",
+    "ratio 3:4@noon",
+    "curl -u deploy https://ci.example",
+]
+
+
+@pytest.mark.parametrize("text, gone, kept", LEAKS)
+def test_credential_forms_are_redacted_and_context_kept(text, gone, kept):
+    cleaned, changed = redact_secrets(text)
+    assert changed
+    assert gone not in cleaned
+    assert kept in cleaned
+    assert REDACTED in cleaned
+
+
+@pytest.mark.parametrize("text, gone, kept", LEAKS)
+def test_redaction_is_idempotent(text, gone, kept):
+    once, _ = redact_secrets(text)
+    assert redact_secrets(once) == (once, False)
+
+
+@pytest.mark.parametrize("text", UNCHANGED)
+def test_code_and_prose_that_look_like_credentials_survive(text):
+    assert redact_secrets(text) == (text, False)
+
+
+def test_url_with_empty_user_keeps_its_host():
+    assert redact_secrets(f"redis://:{PW}@cache:6379")[0] == f"redis://{REDACTED}@cache:6379"
+
+
+def test_quoted_json_value_stays_valid_json():
+    cleaned, _ = redact_secrets(f'{{"password": "{PW}"}}')
+    assert json.loads(cleaned) == {"password": REDACTED}
+
+
+MAX_ADVERSARIAL_SECONDS = 3.0
+
+
+def test_adversarial_input_is_processed_in_linear_time():
+    import time
+
+    unit = 'a=a:"a@a@a@://a:a-_ password =: token pass -p mysql curl -u a:a '
+    cases = [
+        "=" * 200_000, ":" * 200_000, '"' * 200_000, "'" * 200_000, "a@" * 100_000,
+        "a:" * 100_000, "a://" * 50_000, "a_" * 100_000, "password" * 25_000, "token=" * 40_000,
+        "password" + " " * 200_000, "-p " * 70_000, "mysql " * 30_000, "curl -u " * 25_000,
+        "a.a." * 50_000, unit * 3_000,
+    ]
+    for text in cases:
+        started = time.perf_counter()
+        redact_secrets(text)
+        # Linear code needs about 0.3 s here; a quadratic pattern needs minutes.
+        assert time.perf_counter() - started < MAX_ADVERSARIAL_SECONDS, text[:20]

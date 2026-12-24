@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from ambient.capture_policy import DENY_PATHS_DEFAULTS_ENV, DENY_PATHS_ENV
+
 LOGGER = logging.getLogger(__name__)
 
 SETTINGS_FILE: Final = "settings.json"
@@ -55,7 +57,7 @@ _FALSE: Final = frozenset({"false", "0", "no", "off"})
 
 SETTING_KEYS: Final = (ACTION_LOG_ENV, ACTION_LOG_RETENTION_ENV, AMBIENT_RECALL_ENV, AMBIENT_TOKEN_BUDGET_ENV,
                        AMBIENT_LATENCY_ENV, RULE_REMINDERS_ENV, RULE_COMPLIANCE_ENV, TURN_AUTOSAVE_ENV,
-                       CORRECTION_CAPTURE_ENV)
+                       CORRECTION_CAPTURE_ENV, DENY_PATHS_ENV, DENY_PATHS_DEFAULTS_ENV)
 
 
 @dataclass(frozen=True)

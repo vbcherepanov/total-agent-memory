@@ -42,6 +42,7 @@ from ambient.settings import (
 )
 from ambient.state import SessionState, prune_states, state_path
 from memory_core.timestamps import format_utc
+from tam_daemon import hook_recall
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "hooks"
@@ -332,6 +333,52 @@ def test_cold_path_recalls_project_records_within_budget_and_dedupes(mem):
     assert "blue green" in result.text and "another product" not in result.text and "very session" not in result.text
     assert len(result.text) <= 100 * prompt_context.CHARS_PER_TOKEN
     assert build(mem, "how does the deploy pipeline release work?").record_ids == ()
+
+
+COLD_PROMPT = "how does the deploy pipeline release canary checks work"
+
+
+@pytest.mark.parametrize("source, tags", [
+    ("auto", '["auto-saved", "turn-autosave", "proj"]'),
+    ("explicit", '["session-autosave", "context-recovery", "proj"]'),
+    ("transitive", "[]"),
+])
+def test_cold_path_never_hints_auto_summaries_or_transitive_rows(mem, source, tags):
+    add_record(mem, "Deploy pipeline release canary checks summary of the turn", source=source, tags=tags)
+    assert build(mem, COLD_PROMPT).record_ids == ()
+
+
+def test_cold_path_keeps_deliberate_session_notes(mem):
+    note = add_record(mem, "Deploy pipeline release canary checks agreed in the review", tags='["session-note"]')
+    assert build(mem, COLD_PROMPT).record_ids == (note,)
+
+
+def test_cold_path_needs_several_matching_terms(mem):
+    add_record(mem, "The deploy of the orange juice stand moves to friday")
+    assert build(mem, COLD_PROMPT).record_ids == ()
+    wanted = add_record(mem, "Deploy pipeline release notes for the canary stage")
+    assert build(mem, COLD_PROMPT).record_ids == (wanted,)
+
+
+def test_cold_path_min_terms_follows_the_setting_and_the_prompt_length(mem, monkeypatch):
+    record = add_record(mem, "Kafka lag dashboards are reviewed on mondays")
+    assert build(mem, "kafka lag dashboards reviewed mondays tuesdays wednesdays").record_ids == (record,)
+    monkeypatch.setenv("TAM_HOOK_RECALL_MIN_TERMS", "6")
+    assert build(mem, "kafka lag dashboards reviewed mondays tuesdays wednesdays", session="S2").record_ids == ()
+    # A two-term prompt can never reach three matches: the threshold is capped by its own term count.
+    monkeypatch.setenv("TAM_HOOK_RECALL_MIN_TERMS", "3")
+    assert build(mem, "kafka dashboards please", session="S3").record_ids == (record,)
+
+
+def test_cold_path_matches_russian_word_forms(mem):
+    record = add_record(mem, "Настройка резервного копирования базы данных выполняется ночью")
+    result = build(mem, "как работает настроить резервное копирование баз данных ночами")
+    assert result.record_ids == (record,)
+
+
+def test_warm_recall_does_not_ask_for_the_cognitive_block():
+    request = hook_recall.parse_request(b'{"query": "deploy steps"}')
+    assert request.recall_arguments()["cognitive"] is False
 
 
 def test_warm_path_is_used_and_records_already_seen_are_dropped(mem):
@@ -1110,6 +1157,7 @@ def test_mixed_automation_passes_only_user_text(mem):
 def test_cold_floor_drops_unrelated_general_records(mem, monkeypatch):
     monkeypatch.setenv('TAM_HOOK_RECALL_MIN_SCORE', '0.2')
     monkeypatch.setenv('TAM_HOOK_RECALL_CROSS_PROJECT_MIN_SCORE', '0.6')
+    monkeypatch.setenv('TAM_HOOK_RECALL_MIN_TERMS', '1')
     wanted = add_record(mem, 'ledger invoice payroll reconciliation', project='general')
     for content in ('ledger book excerpts', 'invoice book excerpts', 'payroll book excerpts'):
         add_record(mem, content, project='general')

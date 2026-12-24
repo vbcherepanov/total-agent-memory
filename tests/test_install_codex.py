@@ -15,7 +15,7 @@ def test_install_codex_declares_cpu_friendly_llm_overrides():
     assert "--env MEMORY_TRIPLE_TIMEOUT_SEC=120" in script
     assert "--env MEMORY_ENRICH_TIMEOUT_SEC=90" in script
     assert "--env MEMORY_REPR_TIMEOUT_SEC=120" in script
-    assert "--env MEMORY_TRIPLE_MAX_PREDICT=512" in script
+    assert "--env MEMORY_TRIPLE_MAX_PREDICT=1024" in script
     assert "-m setup_wizard.register" in script
 
 

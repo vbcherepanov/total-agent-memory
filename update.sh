@@ -14,6 +14,7 @@
 #   bash update.sh                    # full update
 #   bash update.sh --check            # dry-run: report only, no changes
 #   bash update.sh --skip-tests       # skip pytest (NOT recommended)
+#   bash update.sh --to-tag v1.2.3    # git checkout: fast-forward to that release tag, not the branch head
 #   UPDATE_URL=https://… bash update.sh   # tarball-based update
 #
 # Env:
@@ -49,13 +50,23 @@ LOG="$LOG_DIR/update.log"
 DRY_RUN=false
 SKIP_TESTS=false
 
-for arg in "$@"; do
-  case "$arg" in
+TO_TAG=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --check|--dry-run)  DRY_RUN=true ;;
     --skip-tests)       SKIP_TESTS=true ;;
-    -h|--help)          sed -n '2,30p' "$0"; exit 0 ;;
+    --to-tag)
+      if [ "$#" -lt 2 ]; then echo "update.sh: --to-tag needs a value like v1.2.3" >&2; exit 2; fi
+      TO_TAG="$2"; shift ;;
+    --to-tag=*)         TO_TAG="${1#--to-tag=}" ;;
+    -h|--help)          sed -n '2,32p' "$0"; exit 0 ;;
   esac
+  shift
 done
+if [ -n "$TO_TAG" ] && ! printf '%s\n' "$TO_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+  echo "update.sh: --to-tag must look like v1.2.3 (got a different value)" >&2
+  exit 2
+fi
 
 mkdir -p "$BACKUP_DIR" "$LOG_DIR"
 chmod 700 "$LOG_DIR" 2>/dev/null || true
@@ -140,12 +151,28 @@ if [[ -d "$ROOT/.git" ]]; then
   cd "$ROOT"
   old_sha=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
   old_full_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
+  tag_commit=""
+  if [[ -n "$TO_TAG" ]]; then
+    git fetch --tags --quiet || fail "git fetch --tags failed"
+    tag_commit=$(git rev-parse --verify --quiet "refs/tags/$TO_TAG^{commit}") || fail "release tag $TO_TAG does not exist"
+    git merge-base --is-ancestor HEAD "$tag_commit" || fail "$TO_TAG is not a fast-forward of the current commit"
+  fi
   if $DRY_RUN; then
-    git fetch --quiet
-    behind=$(git rev-list --count HEAD..@{u} 2>/dev/null || echo "?")
-    say "  git: $behind commit(s) behind upstream (current=$old_sha)"
+    if [[ -n "$TO_TAG" ]]; then
+      say "  git: would fast-forward to $TO_TAG (current=$old_sha)"
+    else
+      git fetch --quiet
+      behind=$(git rev-list --count HEAD..@{u} 2>/dev/null || echo "?")
+      say "  git: $behind commit(s) behind upstream (current=$old_sha)"
+    fi
   else
-    if git pull --ff-only 2>&1 | tail -3; then
+    pull_ok=0
+    if [[ -n "$TO_TAG" ]]; then
+      git merge --ff-only "$tag_commit" 2>&1 | tail -3 || pull_ok=1
+    else
+      git pull --ff-only 2>&1 | tail -3 || pull_ok=1
+    fi
+    if [[ "$pull_ok" -eq 0 ]]; then
       new_sha=$(git rev-parse --short HEAD)
       if [[ "$old_sha" == "$new_sha" ]]; then
         say "  git: already up to date ($old_sha)"

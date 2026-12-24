@@ -73,3 +73,25 @@ No telemetry, no analytics, no phone-home. Memory stays in SQLite on the
 machine that wrote it. Optional providers (OpenAI, Anthropic, Ollama) are
 contacted only when you configure them, and never from the default hot
 path.
+
+### What the hooks keep of a tool call
+
+By default the hooks never store the content of a sensitive file. When a tool
+call names `.env`, `.env.*` (except `.env.example`), `*.pem`, `*.key`,
+`id_rsa*`, `credentials.json` and similar files, as a path argument or in a
+shell command (`cat .env`), the observation queue and the action log keep the
+tool name and the path only; the output, the new text and the command line are
+replaced by a fixed marker. Everything else that is kept is secret-redacted
+first. TAM's own memory tools are not captured again as observations. Tool
+allow and deny lists, extra path globs and the output size cap are set with the
+`TAM_CAPTURE_*` variables (see [docs/configuration.md](docs/configuration.md)).
+Shell globs are checked too: a word such as `.env*`, `.en?` or `id_*` is
+treated as sensitive when it could expand to a denied name (the check errs on
+the side of withholding), and anything inside `.ssh`, `.aws`, `.gnupg`,
+`.azure`, `.config/gcloud` or the files `.kube/config` and
+`.docker/config.json` is sensitive whatever its name. `.env.example`,
+`.env.sample` and `.env.template` stay capturable, as in the resource index.
+Limit: content reached through a command that does not name the file or its
+directory (for example `grep -r KEY .`, or `cat *` run inside a sensitive
+directory) cannot be recognised; such output still goes through secret
+redaction, and a tool can be denied outright with `TAM_CAPTURE_DENY`.

@@ -100,6 +100,21 @@ def _path_appears_in_text(path: str, *texts: str | None) -> bool:
     return False
 
 
+def _knowledge_candidate_filter(db: sqlite3.Connection, path: str) -> tuple[str, list[str]]:
+    """Rows of `knowledge` whose tags, content or context hold the file name: the trigram index when present."""
+    from memory_core.substring_index import term_predicate
+
+    needle = os.path.basename(path) or path
+    variants = sorted({needle, json.dumps(needle, ensure_ascii=True)[1:-1]})
+    parts, params = [], []
+    for value in variants:
+        clause, clause_params = term_predicate(db, value, is_postgres=False, alias="",
+                                               columns=("tags", "content", "context"))
+        parts.append(clause)
+        params.extend(clause_params)
+    return "(" + " OR ".join(parts) + ")", params
+
+
 def _candidate_filter(path: str, columns: tuple[str, ...]) -> tuple[str, list[str]]:
     needle = os.path.basename(path) or path
     variants = sorted({needle, json.dumps(needle, ensure_ascii=True)[1:-1]})
@@ -218,7 +233,7 @@ class FileContextGuard:
         if not self._table_exists("knowledge"):
             return []
 
-        candidate, params = _candidate_filter(path, ("tags", "content", "context"))
+        candidate, params = _knowledge_candidate_filter(self.db, path)
         conditions = ["status = 'active'", candidate]
         if project:
             conditions.append("project = ?")

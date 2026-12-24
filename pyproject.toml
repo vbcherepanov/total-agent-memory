@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "total-agent-memory"
-version = "15.0.3"
+version = "15.1.0"
 description = "Persistent local memory MCP server for Claude Code, Codex CLI, Cursor and any MCP client: 79 tools — temporal knowledge graph, procedural memory, episodic memory, AST codebase ingest, pre-edit guard, auto-consolidating error capture"
 readme = "README.md"
 license = "MIT"
@@ -141,6 +141,8 @@ Homepage = "https://totalmemory.dev"
 Documentation = "https://totalmemory.dev/docs"
 Repository = "https://github.com/vbcherepanov/total-agent-memory"
 Issues = "https://github.com/vbcherepanov/total-agent-memory/issues"
+Changelog = "https://github.com/vbcherepanov/total-agent-memory/blob/main/CHANGELOG.md"
+Funding = "https://github.com/sponsors/vbcherepanov"
 
 [project.scripts]
 total-agent-memory = "total_agent_memory.server:main_sync"

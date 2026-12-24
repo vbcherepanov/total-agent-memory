@@ -20,7 +20,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from ambient.actions import ActionLog, build_action, log_event, parse_exit_code, status_for, table_exists
+from ambient.actions import SHELL_TOOLS, ActionLog, build_action, log_event, parse_exit_code, status_for, table_exists
+from ambient.capture_policy import WITHHELD_MARKER, CapturePolicy
 from ambient.settings import AmbientSettings
 from ambient.state import claim_tool_use
 
@@ -82,12 +83,22 @@ class HookCall:
         return value if isinstance(value, dict) else {}
 
 
+def _loggable_input(call: HookCall, memory_dir: Path) -> dict[str, Any]:
+    """The tool input, reduced to the sensitive paths it names when it touches any (content is never logged)."""
+    paths = CapturePolicy.load(os.environ, memory_dir).sensitive_paths(call.tool_input)
+    if not paths:
+        return call.tool_input
+    if call.tool in SHELL_TOOLS:
+        return {"command": f"{WITHHELD_MARKER} {', '.join(paths)}"}
+    return {"file_path": ", ".join(paths)}
+
+
 def record_action(call: HookCall, memory_dir: Path) -> str:
     settings = AmbientSettings.load(memory_dir)
     db_path = memory_dir / MEMORY_DB_NAME
     if not settings.action_log or not db_path.is_file():
         return ""
-    action = build_action(tool=call.tool, tool_input=call.tool_input, session_id=call.session_id,
+    action = build_action(tool=call.tool, tool_input=_loggable_input(call, memory_dir), session_id=call.session_id,
                           project=call.project, status=status_for(call.failed, call.interrupted),
                           exit_code=parse_exit_code(call.exit_code))
     if action is None:

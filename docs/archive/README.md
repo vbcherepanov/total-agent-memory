@@ -12,4 +12,4 @@ These files are historical records kept for reference. They describe older versi
 | [MANUAL_QA.md](MANUAL_QA.md) | Manual smoke-test checklist run before tagging a release | 8.0 |
 | [RELEASE_V14.md](RELEASE_V14.md) | Implementation and validation notes for the 14.0.0 release | 14.0.0 (2026-09-15) |
 | [LOCOMO_V14_RESULTS.md](LOCOMO_V14_RESULTS.md) | Development measurements of LoCoMo changes, in Russian | 14.0.0 (2026-09-10) |
-| [JOSS_TEAM_ROUTER_DESIGN.md](JOSS_TEAM_ROUTER_DESIGN.md) | Design note for routing the team MCP through the REST router (issue 45) | 15.0.0 (2026-11-15) |
+| [TEAM_ROUTER_DESIGN.md](TEAM_ROUTER_DESIGN.md) | Design note for routing the team MCP through the REST router (issue 45) | 15.0.0 (2026-11-15) |

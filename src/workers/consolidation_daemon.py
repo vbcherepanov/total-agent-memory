@@ -53,6 +53,7 @@ if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 from memory_core.episodes.extractor import extract_episodes_from_session  # noqa: E402
+import config  # noqa: E402
 from background_writes import save_background_knowledge  # noqa: E402
 from text_equivalence import same_values  # noqa: E402
 from workers.project_activity import is_active as _is_active_fn  # noqa: E402
@@ -223,17 +224,24 @@ def _materialize_transitive_facts(
     """Infer 2-hop facts: (A, rel, B) + (B, rel, C) → (A, rel, C).
 
     Bounded by ``limit`` per run. Inferred facts are stored as new
-    ``knowledge`` rows tagged ``inferred,transitive``. We use a content
-    hash to keep the operation idempotent across runs — re-running on
-    the same graph produces zero additional rows.
+    ``knowledge`` rows tagged ``inferred,transitive``. A key hash keeps the
+    operation idempotent across runs: a row with that key in ANY status
+    (active, superseded, merged, archived) means the fact was written once
+    and is never written again. Both endpoints of an edge must be linked to
+    an active record of this project.
+
+    Off unless MEMORY_TRANSITIVE_FACTS is set: inferred facts belong to the
+    graph, and as memory rows they only added noise.
     """
+    if not config.get_transitive_facts_enabled():
+        return 0
     if pause_check():
         return 0
 
-    # Pull edges projected through nodes that touch this project. The
-    # graph is project-agnostic at the schema level; we filter by joining
-    # on `knowledge_nodes` → `knowledge.project` so only edges that
-    # connect to facts owned by this project participate.
+    # Pull edges whose two endpoints are both linked to active records of
+    # this project. The graph is project-agnostic at the schema level; we
+    # join `knowledge_nodes` → `knowledge` so only edges between nodes this
+    # project owns participate (an edge into another project's node does not).
     rows = conn.execute(
         """
         SELECT DISTINCT
@@ -245,11 +253,17 @@ def _materialize_transitive_facts(
         WHERE EXISTS (
             SELECT 1 FROM knowledge_nodes kn
             JOIN knowledge k ON k.id = kn.knowledge_id
-            WHERE k.project = ?
-              AND (kn.node_id = ge.source_id OR kn.node_id = ge.target_id)
+            WHERE k.project = ? AND COALESCE(k.status, 'active') = 'active'
+              AND kn.node_id = ge.source_id
+        )
+        AND EXISTS (
+            SELECT 1 FROM knowledge_nodes kn
+            JOIN knowledge k ON k.id = kn.knowledge_id
+            WHERE k.project = ? AND COALESCE(k.status, 'active') = 'active'
+              AND kn.node_id = ge.target_id
         )
         """,
-        (project,),
+        (project, project),
     ).fetchall()
 
     # Index edges by source for cheap 2-hop walk.
@@ -285,12 +299,11 @@ def _materialize_transitive_facts(
                     continue
                 seen_hashes.add(content_hash)
 
-                # Skip if an inferred row with the same hash exists (idempotency).
+                # Skip if a row with the same key exists in any status (idempotency).
                 exists = conn.execute(
                     """
                     SELECT 1 FROM knowledge
                     WHERE project = ? AND type = 'fact'
-                      AND status = 'active'
                       AND context = ?
                     LIMIT 1
                     """,
@@ -303,7 +316,7 @@ def _materialize_transitive_facts(
                     conn, content=content, ktype="fact", project=project,
                     session_id=f"consolidation:{project}", tags=["inferred", "transitive"],
                     context=f"hash:{content_hash}", source="transitive", confidence=0.6,
-                    created_at=_iso(_utcnow()),
+                    created_at=_iso(_utcnow()), dedup_any_status=True,
                 )
                 if saved is None or not saved.created:
                     continue
@@ -664,10 +677,11 @@ def consolidate_project(
         if _check_pause():
             stats.paused = True
         else:
-            stats.transitive_facts_added = _materialize_transitive_facts(
-                conn, project, pause_check=_check_pause
-            )
-            stats.phases.append("transitive")
+            if config.get_transitive_facts_enabled():
+                stats.transitive_facts_added = _materialize_transitive_facts(
+                    conn, project, pause_check=_check_pause
+                )
+                stats.phases.append("transitive")
 
         # Phase 2
         if not stats.paused and not _check_pause():

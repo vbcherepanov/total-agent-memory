@@ -12,8 +12,8 @@ authors:
   - family-names: Cherepanov
     given-names: Vitalii
     orcid: "https://orcid.org/0009-0009-8289-8435"
-version: 15.0.3
-date-released: 2026-12-14
+version: 15.1.0
+date-released: 2026-12-23
 license: MIT
 repository-code: "https://github.com/vbcherepanov/total-agent-memory"
 url: "https://totalmemory.dev"

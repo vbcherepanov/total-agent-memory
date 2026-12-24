@@ -117,7 +117,8 @@ class HookRecallRequest:
     dedupe: bool
 
     def recall_arguments(self) -> dict[str, Any]:
-        args: dict[str, Any] = {"query": self.query, "limit": self.limit, "detail": "full"}
+        # compact_block reads `results` only: the cognitive block would be computed for nothing.
+        args: dict[str, Any] = {"query": self.query, "limit": self.limit, "detail": "full", "cognitive": False}
         if self.project:
             args["project"] = self.project
         return args

@@ -530,7 +530,7 @@ def test_l1_graph_pages_escape_node_names():
 WORKFLOWS = ROOT / ".github" / "workflows"
 # The source distribution carries no .github/; these checks belong to the repository checkout.
 needs_workflows = pytest.mark.skipif(not WORKFLOWS.is_dir(), reason=".github/ is not shipped in the source distribution")
-PINNED_WORKFLOWS = ("docker.yml", "joss-paper.yml", "smoke.yml", "postgres.yml", "codeql.yml")
+PINNED_WORKFLOWS = ("docker.yml", "smoke.yml", "postgres.yml", "codeql.yml")
 
 
 @needs_workflows

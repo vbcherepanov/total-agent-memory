@@ -9,7 +9,7 @@
   <array>
     <string>__INSTALL_DIR__/.venv/bin/python</string>
     <string>__INSTALL_DIR__/src/tools/backfill_orphan_edges.py</string>
-    <string>--min-mentions=1</string>
+    <string>--min-mentions=3</string>
     <string>--limit=500</string>
     <string>--trigger-now</string>
   </array>

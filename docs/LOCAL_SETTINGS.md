@@ -14,6 +14,7 @@ Open the local dashboard (`http://127.0.0.1:37737` by default) and choose **Sett
 | Search answers | Characters per search result (`MEMORY_RECALL_MAX_RESULT_CHARS`, default 6000), flag records that address the agent (`MEMORY_FLAG_INSTRUCTIONS`, default on), cross-encoder re-ranking (`MEMORY_CROSS_RERANK`) |
 | Storage | Days to keep raw call logs (`MEMORY_RAW_LOG_RETENTION_DAYS`, not set = forever), embedding model cache folder (`TAM_MODEL_CACHE`), days to keep the agent action log (`TAM_ACTION_LOG_RETENTION_DAYS`, default 30) |
 | Agent interface | Tool set offered to agents (`TAM_TOOL_PROFILE`: `full` default, `lean`, `minimal`), usage instructions sent on connect (`TAM_MCP_INSTRUCTIONS`, default on), per-tool call statistics (`TAM_TOOL_TELEMETRY`, default on); ambient memory through the hooks: recall with every prompt (`TAM_AMBIENT_RECALL`, its budget `TAM_AMBIENT_TOKEN_BUDGET` and time limit `TAM_AMBIENT_LATENCY_MS`), rule reminders before commands and edits (`TAM_RULE_REMINDERS`), the end-of-turn rule check (`TAM_RULE_COMPLIANCE`), turn summaries (`TAM_TURN_AUTOSAVE`), rule drafts from user corrections (`TAM_CORRECTION_CAPTURE`) and the agent action log (`TAM_ACTION_LOG`), all default on — see [configuration.md](configuration.md#ambient-memory-hooks) |
+| Hook capture policy | Environment variables read by the hooks, not saved from the dashboard: `TAM_CAPTURE_DENY_PATHS_DEFAULTS` (default on: content of `.env`, `*.pem`, `id_rsa*`, `credentials.json` and similar files is never kept), `TAM_CAPTURE_DENY_PATHS`, `TAM_CAPTURE_DENY`, `TAM_CAPTURE_ALLOW`, `TAM_CAPTURE_OUTPUT_MAX` — see [configuration.md](configuration.md#ambient-memory-hooks) |
 | Stored credentials | Scan the store for credentials saved by earlier versions, then back up and redact them |
 
 **Precedence.** A value saved on this page overrides the environment and the `env` block of an MCP
@@ -55,9 +56,17 @@ tam redact-existing            # report only: rows per table and raw logs that h
 tam redact-existing --apply    # back up to backups/pre-redact-<time>*.db, then redact
 ```
 
-The dashboard's **Scan memory** and **Back up and redact** buttons do the same. The backup keeps the old
-values, so delete it once you have checked the store. Backups made before the run are listed too, since
-they may hold credentials as well.
+The dashboard's **Scan memory** and **Back up and redact** buttons do the same.
+
+What the result means:
+
+- A count of 0 means that no known pattern matched. It does not mean the store is clean: a credential in a
+  format the patterns do not know (a bare password in prose, a key with an unusual prefix) stays where it is.
+  Search for what you know you saved, and rotate any credential that ever sat in a memory.
+- The redaction replaces the value and keeps the name, host and surrounding text readable.
+- The `pre-redact-*` backup and every older backup still contain the original values. Delete them yourself once
+  you have checked the store; `tam redact-existing` never removes them. Backups made before the run are listed
+  too, since they may hold credentials as well.
 
 ## Search answers stay small
 

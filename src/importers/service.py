@@ -100,7 +100,8 @@ class ImportService:
     def __init__(self, *, kind: str, project: str, store: SaveStore | None, ledger_db: Any,
                  dry_run: bool, progress: ProgressCallback | None = None,
                  progress_every: int = PROGRESS_EVERY, min_chars: int = MIN_TEXT_CHARS,
-                 max_chars: int | None = MAX_RECORD_CHARS) -> None:
+                 max_chars: int | None = MAX_RECORD_CHARS, force_project: bool = True,
+                 stats: ImportStats | None = None) -> None:
         if not dry_run and store is None:
             raise ValueError("a store is required unless dry_run is set")
         if progress_every <= 0:
@@ -110,7 +111,9 @@ class ImportService:
         self.store = store
         self.dry_run = dry_run
         self.ledger = ImportLedger(ledger_db)
-        self.stats = ImportStats(kind=kind, project=project, dry_run=dry_run)
+        self.force_project = force_project
+        self.stats = stats if stats is not None else ImportStats(kind=kind, project=project, dry_run=dry_run)
+        self._touched_projects: set[str] = set()
         self._progress = progress
         self._progress_every = progress_every
         self._min_chars = min_chars
@@ -142,6 +145,10 @@ class ImportService:
             self._progress(self.stats)
         return self.stats
 
+    def project_of(self, record: ImportRecord) -> str:
+        """The project a record is stored under: the run's when forced, else the record's own, else the run's."""
+        return self.project if self.force_project else (record.project or self.project)
+
     def _import(self, record: ImportRecord) -> None:
         text = record.text.strip()
         if not text or len(text) < self._min_chars:
@@ -158,13 +165,14 @@ class ImportService:
         self._tick()
 
     def _import_unit(self, record: ImportRecord, text: str, context: str, source_ref: str) -> None:
-        digest = content_hash(self.kind, self.project, text, record.occurred_at)
+        project = self.project_of(record)
+        digest = content_hash(self.kind, project, text, record.occurred_at)
         if record.preserved_identity is not None:
             import hashlib
 
             digest = hashlib.sha256((digest + ":" + record.preserved_identity).encode()).hexdigest()
-        if self.ledger.contains(self.kind, self.project, digest):
-            self.last_record_id = self.ledger.knowledge_id(self.kind, self.project, digest)
+        if self.ledger.contains(self.kind, project, digest):
+            self.last_record_id = self.ledger.knowledge_id(self.kind, project, digest)
             self.stats.already_imported += 1
             return
         self.stats.observe_time(record.occurred_at)
@@ -177,7 +185,7 @@ class ImportService:
             self._session_started = True
         tags = list(dict.fromkeys((IMPORTED_TAG, f"import-{self.kind}", *record.tags)))
         record_id, deduplicated, redacted, _private, _quality = store.save_knowledge(
-            self._session_id, text, record.knowledge_type, project=self.project, tags=tags, context=context,
+            self._session_id, text, record.knowledge_type, project=project, tags=tags, context=context,
             skip_quality=True, source_format=record.source_format, repeat="confirm",
             **({"skip_dedup": True} if record.preserved_identity is not None else {}),
         )
@@ -195,8 +203,9 @@ class ImportService:
                 stamp = format_utc(record.occurred_at)
                 store.db.execute("UPDATE knowledge SET created_at=?, last_confirmed=? WHERE id=?",
                                  (stamp, stamp, record_id))
+        self._touched_projects.add(project)
         self.last_record_id = int(record_id)
-        self.ledger.record(self.kind, self.project, digest, int(record_id), source_ref)
+        self.ledger.record(self.kind, project, digest, int(record_id), source_ref)
         store.db.commit()
 
     def _tick(self) -> None:
@@ -212,7 +221,8 @@ class ImportService:
     def _invalidate_caches(self) -> None:
         store = self._require_store()
         if getattr(store, "cache", None) is not None:
-            store.cache.invalidate(project=self.project)
+            for project in sorted(self._touched_projects | {self.project}):
+                store.cache.invalidate(project=project)
         v9_cache = getattr(store, "v9_cache", None)
         if v9_cache is not None:
             v9_cache.invalidate_all()

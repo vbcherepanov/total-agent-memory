@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -72,6 +73,21 @@ def extract_content_text(content) -> str:
     return ""
 
 
+def iter_transcript_entries(transcript_path: str | os.PathLike[str]) -> Iterator[dict]:
+    """JSON objects of a Claude Code transcript (JSONL), one per line; blank and malformed lines are skipped."""
+    with open(transcript_path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
 def extract(transcript_path: str, session_id: str, output_dir: str) -> dict:
     """Extract transcript. Returns output dict with conversation and metadata."""
     if not SESSION_ID_RE.match(session_id or ""):
@@ -104,122 +120,113 @@ def extract(transcript_path: str, session_id: str, output_dir: str) -> dict:
     parent_agent_ids: set[str] = set()
     sidechain_count = 0
 
-    with open(transcript_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+    for obj in iter_transcript_entries(transcript_path):
+        ts = obj.get("timestamp", "")
 
-            ts = obj.get("timestamp", "")
+        # Capture metadata from first available record
+        if not project_dir and obj.get("cwd"):
+            project_dir = obj["cwd"]
+            project_name = os.path.basename(project_dir)
+        if not git_branch and obj.get("gitBranch"):
+            git_branch = obj["gitBranch"]
+        if ts:
+            if not first_ts:
+                first_ts = ts
+            last_ts = ts
 
-            # Capture metadata from first available record
-            if not project_dir and obj.get("cwd"):
-                project_dir = obj["cwd"]
-                project_name = os.path.basename(project_dir)
-            if not git_branch and obj.get("gitBranch"):
-                git_branch = obj["gitBranch"]
-            if ts:
-                if not first_ts:
-                    first_ts = ts
-                last_ts = ts
+        # Agent lineage — accept both snake_case and camelCase, since the
+        # exact field name is not yet contracted upstream.
+        for key in ("agent_id", "agentId"):
+            v = obj.get(key)
+            if isinstance(v, str) and v:
+                agent_ids.add(v)
+                break
+        for key in ("parent_agent_id", "parentAgentId"):
+            v = obj.get(key)
+            if isinstance(v, str) and v:
+                parent_agent_ids.add(v)
+                break
+        if obj.get("isSidechain") is True:
+            sidechain_count += 1
 
-            # Agent lineage — accept both snake_case and camelCase, since the
-            # exact field name is not yet contracted upstream.
-            for key in ("agent_id", "agentId"):
-                v = obj.get(key)
-                if isinstance(v, str) and v:
-                    agent_ids.add(v)
-                    break
-            for key in ("parent_agent_id", "parentAgentId"):
-                v = obj.get(key)
-                if isinstance(v, str) and v:
-                    parent_agent_ids.add(v)
-                    break
-            if obj.get("isSidechain") is True:
-                sidechain_count += 1
+        # Only process user and assistant messages
+        msg = obj.get("message")
+        if not isinstance(msg, dict):
+            continue
 
-            # Only process user and assistant messages
-            msg = obj.get("message")
-            if not isinstance(msg, dict):
-                continue
+        role = msg.get("role", "")
+        content = msg.get("content", "")
 
-            role = msg.get("role", "")
-            content = msg.get("content", "")
+        if role == "user":
+            stats["user_messages"] += 1
+            stats["total_messages"] += 1
 
-            if role == "user":
-                stats["user_messages"] += 1
-                stats["total_messages"] += 1
+            text = extract_content_text(content)
+            if text:
+                clean_text = sanitize(text)[:MAX_USER_TEXT]
+                conversation.append({
+                    "role": "user",
+                    "ts": ts,
+                    "text": clean_text,
+                })
+                user_texts.append(clean_text)
 
-                text = extract_content_text(content)
-                if text:
-                    clean_text = sanitize(text)[:MAX_USER_TEXT]
-                    conversation.append({
-                        "role": "user",
-                        "ts": ts,
-                        "text": clean_text,
-                    })
-                    user_texts.append(clean_text)
+        elif role == "assistant":
+            stats["assistant_messages"] += 1
+            stats["total_messages"] += 1
 
-            elif role == "assistant":
-                stats["assistant_messages"] += 1
-                stats["total_messages"] += 1
+            if isinstance(content, str) and content.strip():
+                clean_text = sanitize(content)[:MAX_ASSISTANT_TEXT]
+                conversation.append({
+                    "role": "assistant",
+                    "ts": ts,
+                    "text": clean_text,
+                })
+                assistant_texts.append(clean_text)
+            elif isinstance(content, list):
+                for c in content:
+                    if not isinstance(c, dict):
+                        continue
+                    ctype = c.get("type", "")
 
-                if isinstance(content, str) and content.strip():
-                    clean_text = sanitize(content)[:MAX_ASSISTANT_TEXT]
-                    conversation.append({
-                        "role": "assistant",
-                        "ts": ts,
-                        "text": clean_text,
-                    })
-                    assistant_texts.append(clean_text)
-                elif isinstance(content, list):
-                    for c in content:
-                        if not isinstance(c, dict):
-                            continue
-                        ctype = c.get("type", "")
+                    if ctype == "text" and c.get("text", "").strip():
+                        clean_text = sanitize(c["text"])[:MAX_ASSISTANT_TEXT]
+                        conversation.append({
+                            "role": "assistant",
+                            "ts": ts,
+                            "text": clean_text,
+                        })
+                        assistant_texts.append(clean_text)
 
-                        if ctype == "text" and c.get("text", "").strip():
-                            clean_text = sanitize(c["text"])[:MAX_ASSISTANT_TEXT]
-                            conversation.append({
-                                "role": "assistant",
-                                "ts": ts,
-                                "text": clean_text,
-                            })
-                            assistant_texts.append(clean_text)
+                    elif ctype == "tool_use":
+                        stats["tool_calls"] += 1
+                        tool_name = c.get("name", "")
+                        tool_input = c.get("input", {})
+                        tools_used.add(tool_name.split("__")[-1] if "__" in tool_name else tool_name)
 
-                        elif ctype == "tool_use":
-                            stats["tool_calls"] += 1
-                            tool_name = c.get("name", "")
-                            tool_input = c.get("input", {})
-                            tools_used.add(tool_name.split("__")[-1] if "__" in tool_name else tool_name)
+                        # Track memory_save calls
+                        if "memory_save" in tool_name:
+                            content_preview = sanitize(str(tool_input.get("content", "")))[:MEMORY_SAVE_PREVIEW_CHARS]
+                            ktype = tool_input.get("type", "")
+                            project = tool_input.get("project", "")
+                            memory_saves.append(
+                                f"memory_save(type={ktype}, project={project}, "
+                                f"content={content_preview})"
+                            )
 
-                            # Track memory_save calls
-                            if "memory_save" in tool_name:
-                                content_preview = sanitize(str(tool_input.get("content", "")))[:MEMORY_SAVE_PREVIEW_CHARS]
-                                ktype = tool_input.get("type", "")
-                                project = tool_input.get("project", "")
-                                memory_saves.append(
-                                    f"memory_save(type={ktype}, project={project}, "
-                                    f"content={content_preview})"
-                                )
+                        # Track file writes
+                        if tool_name in ("Write", "Edit") or tool_name.endswith("Write") or tool_name.endswith("Edit"):
+                            fp = tool_input.get("file_path", "")
+                            if fp:
+                                files_written.append(os.path.basename(fp))
 
-                            # Track file writes
-                            if tool_name in ("Write", "Edit") or tool_name.endswith("Write") or tool_name.endswith("Edit"):
-                                fp = tool_input.get("file_path", "")
-                                if fp:
-                                    files_written.append(os.path.basename(fp))
-
-                            input_str = json.dumps(tool_input, ensure_ascii=False)
-                            conversation.append({
-                                "role": "tool_call",
-                                "ts": ts,
-                                "tool": tool_name,
-                                "input_summary": sanitize(input_str)[:MAX_TOOL_INPUT_TEXT],
-                            })
+                        input_str = json.dumps(tool_input, ensure_ascii=False)
+                        conversation.append({
+                            "role": "tool_call",
+                            "ts": ts,
+                            "tool": tool_name,
+                            "input_summary": sanitize(input_str)[:MAX_TOOL_INPUT_TEXT],
+                        })
 
     # Skip empty sessions
     if not conversation:

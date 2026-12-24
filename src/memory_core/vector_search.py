@@ -27,6 +27,7 @@ class VectorScope:
     model: str | None = None
     kind: str = "all"
     branch: str | None = None
+    excluded_tags: tuple[str, ...] = ()
 
     def sql(self) -> tuple[str, list[str | int]]:
         conditions, params = ["k.status='active'", "e.embed_dim=?"], [self.dimension]
@@ -41,6 +42,11 @@ class VectorScope:
         if self.spaces:
             conditions.append("COALESCE(e.embedding_space,'text') IN (" + ",".join("?" for _ in self.spaces) + ")")
             params.extend(self.spaces)
+        if self.excluded_tags:
+            from memory_core.tag_exclusion import excluded_tags_predicate
+            tag_condition, tag_params = excluded_tags_predicate(self.excluded_tags)
+            conditions.append(tag_condition)
+            params.extend(tag_params)
         return " AND ".join(conditions), params
 
 

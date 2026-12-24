@@ -29,6 +29,7 @@ import pytest
 
 from tam_db.contracts import (
     EXTENSIONS_SCHEMA,
+    OPTIONAL_EXTENSIONS,
     REQUIRED_EXTENSIONS,
     Backend,
     is_workspace_role,
@@ -215,7 +216,7 @@ def fresh_database(server: PgServer) -> Iterator[PgDatabase]:
     try:
         with psycopg.connect(database.url, autocommit=True, connect_timeout=CONNECT_TIMEOUT_SECONDS) as connection:
             connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(EXTENSIONS_SCHEMA)))
-            for extension in REQUIRED_EXTENSIONS:
+            for extension in (*REQUIRED_EXTENSIONS, *OPTIONAL_EXTENSIONS):
                 connection.execute(sql.SQL("CREATE EXTENSION {} SCHEMA {}").format(
                     sql.Identifier(extension), sql.Identifier(EXTENSIONS_SCHEMA)))
         yield database

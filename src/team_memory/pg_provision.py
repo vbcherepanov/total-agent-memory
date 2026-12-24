@@ -30,6 +30,7 @@ from tam_db.contracts import (
     CONTROL_SCHEMA,
     EXTENSIONS_SCHEMA,
     LEARNING_SCHEMA,
+    OPTIONAL_EXTENSIONS,
     REQUIRED_EXTENSIONS,
     SERIALIZATION_SQLSTATES,
     DatabaseSettings,
@@ -257,6 +258,16 @@ class PgProvisioner:
             raise PrerequisitesMissing("Required extensions (" + ", ".join(REQUIRED_EXTENSIONS) +
                                        ") are missing and TAM may not create them",
                                        dba_sql=extension_sql()) from None
+        for name in OPTIONAL_EXTENSIONS:
+            if name in installed:
+                continue
+            try:
+                with connection.transaction():
+                    connection.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} SCHEMA {}").format(
+                        _identifier(name), _identifier(EXTENSIONS_SCHEMA)))
+            except psycopg.Error as exc:
+                LOGGER.warning(json.dumps({"event": "optional_extension_missing", "extension": name,
+                                           "category": categorize(exc).value}))
         owned, public_usage = connection.execute(
             "SELECT pg_get_userbyid(nspowner) = current_user, EXISTS (SELECT 1 FROM aclexplode("
             "COALESCE(nspacl, acldefault('n', nspowner))) acl WHERE acl.grantee = 0 AND acl.privilege_type = 'USAGE') "

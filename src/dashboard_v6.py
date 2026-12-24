@@ -12,6 +12,14 @@ Lives alongside dashboard.py. Exports:
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
+
+from queue_retry import failed_breakdown
+
+# Queues whose failed rows can be re-queued from the dashboard.
+RETRYABLE_QUEUES = ("triple_extraction_queue", "deep_enrichment_queue")
+# How long a dashboard write waits for the memory server's own write lock.
+WRITE_BUSY_TIMEOUT_SEC = 10.0
 
 
 # ──────────────────────────────────────────────
@@ -69,10 +77,37 @@ def api_v6_queues(db: sqlite3.Connection) -> dict:
                 f"SELECT status, COUNT(*) AS c FROM {table} GROUP BY status"
             ).fetchall():
                 counts[r["status"]] = r["c"]
+            if table in RETRYABLE_QUEUES:
+                counts.update(failed_breakdown(db, table))
         except sqlite3.Error:
             counts["error"] = "table missing"  # type: ignore[assignment]
         out[table] = counts
     return out
+
+
+def retry_failed_in_db(db_path: Path, queue: str) -> dict:
+    """Open a short-lived writable connection and re-queue the failed rows of `queue`."""
+    if queue not in RETRYABLE_QUEUES:
+        raise ValueError(f"queue is not retryable: {queue!r}")
+    db = sqlite3.connect(db_path, timeout=WRITE_BUSY_TIMEOUT_SEC)
+    db.row_factory = sqlite3.Row
+    try:
+        return api_v6_queue_retry(db, queue)
+    finally:
+        db.close()
+
+
+def api_v6_queue_retry(db: sqlite3.Connection, queue: str) -> dict:
+    """Re-queue the failed rows of one retryable queue; returns {queue, requeued}."""
+    if queue not in RETRYABLE_QUEUES:
+        raise ValueError(f"queue is not retryable: {queue!r}")
+    if queue == "triple_extraction_queue":
+        from triple_extraction_queue import TripleExtractionQueue
+        requeued = TripleExtractionQueue(db).retry_failed()
+    else:
+        from deep_enrichment_queue import DeepEnrichmentQueue
+        requeued = DeepEnrichmentQueue(db).retry_failed()
+    return {"queue": queue, "requeued": requeued}
 
 
 def api_v10_enrichment_queue(db: sqlite3.Connection) -> dict:
@@ -442,6 +477,7 @@ def api_graph_delta(
 
 
 V6_PANELS_HTML = r"""
+<meta name="tam-csrf" content="__CSRF__">
 <section id="v6-panels" style="padding:16px; display:grid; grid-template-columns:repeat(3,1fr); gap:12px;">
   <div class="v6-card" id="v6-savings-card" style="background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;padding:12px;">
     <h3 style="margin:0 0 8px 0;font-size:14px;color:#8ad;"><span data-i18n="💾 Token savings">💾 Token savings</span></h3>
@@ -463,6 +499,32 @@ V6_PANELS_HTML = r"""
 <script>
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 (function() {
+  async function retryFailed(button) {
+    button.disabled = true;
+    const csrf = document.querySelector('meta[name="tam-csrf"]');
+    try {
+      const response = await fetch('/api/v6/queues/retry', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-TAM-CSRF': csrf ? csrf.content : ''},
+        body: JSON.stringify({queue: button.dataset.queue}),
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        throw new Error(detail.error || response.statusText);
+      }
+    } catch (error) {
+      const qBody = document.getElementById('v6-queues-body');
+      if (qBody) qBody.insertAdjacentHTML('beforeend',
+        `<div style="color:#f55;">${esc(TAM_I18N.t('Could not re-queue: {error}', {error: error.message}))}</div>`);
+      button.disabled = false;
+      return;
+    }
+    await refreshV6();
+  }
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest ? event.target.closest('button.v6-retry') : null;
+    if (button && !button.disabled) retryFailed(button);
+  });
   async function refreshV6() {
     try {
       const [savings, queues, coverage, enrich] = await Promise.all([
@@ -500,9 +562,20 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&am
           const failed = counts.failed || 0;
           const shortName = name.replace('_queue','').replace('_',' ');
           const color = pend > 10 ? '#fa0' : (pend > 0 ? '#ea5' : '#4a9');
+          const retryable = counts.failed_reruns !== undefined;
+          let failedHtml = '';
+          if (failed && retryable) {
+            const text = TAM_I18N.t('{count} failed: {reruns} re-runs, {nodata} without data',
+              {count: failed, reruns: counts.failed_reruns, nodata: counts.failed_no_data});
+            failedHtml = `, <span style="color:#f55;">${esc(text)}</span> ` +
+              `<button type="button" class="v6-retry" data-queue="${esc(name)}" ` +
+              `style="font-size:11px;cursor:pointer;">${esc(TAM_I18N.t('Retry failed'))}</button>`;
+          } else if (failed) {
+            failedHtml = `, <span style="color:#f55;">${esc(TAM_I18N.t('{count} failed', {count: failed}))}</span>`;
+          }
           html += `<div style="margin:4px 0;">
             <span style="color:${color};">●</span> <b>${esc(TAM_I18N.t(shortName))}</b>:
-            ${esc(TAM_I18N.t('{pending} pending, {done} done', {pending: pend, done}))}${failed ? `, <span style="color:#f55;">${esc(TAM_I18N.t('{count} failed', {count: failed}))}</span>` : ''}
+            ${esc(TAM_I18N.t('{pending} pending, {done} done', {pending: pend, done}))}${failedHtml}
           </div>`;
         }
         qBody.innerHTML = html;

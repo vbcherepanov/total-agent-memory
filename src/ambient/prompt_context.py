@@ -55,8 +55,10 @@ RULE_PREVIEW_CHARS: Final = 280
 RULES_HEADER: Final = "[TAM rules that apply to this prompt — follow them]"
 WARM_LIMIT: Final = 6
 COLD_LIMIT: Final = 4
-# Extra FTS rows fetched so records seen earlier in the session can be skipped.
-COLD_FETCH_EXTRA: Final = 16
+# FTS rows read before the term-count floor and the seen-records skip are applied.
+COLD_CANDIDATES: Final = 64
+# Records of these sources are derived or automatic, never offered as background.
+COLD_EXCLUDED_SOURCES: Final = ("transitive", "auto")
 FTS_MAX_TERMS: Final = 8
 FTS_MIN_TERM_CHARS: Final = 3
 # Time kept back for the FTS fallback when the daemon call times out.
@@ -199,7 +201,23 @@ def fts_terms(prompt: str, limit: int = FTS_MAX_TERMS) -> list[str]:
 
 
 def fts_query(terms: Sequence[str]) -> str:
-    return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
+    """FTS5 MATCH expression of the terms, built like main recall's (Russian words by stem prefix)."""
+    from memory_core.query_terms import fts_match_query
+    return " OR ".join(dict.fromkeys(fts_match_query(term) for term in terms))
+
+
+def matched_terms(terms: Sequence[str], content: str) -> int:
+    """How many of `terms` occur in `content`; a Russian term matches any form sharing its stem."""
+    from memory_core.query_terms import MIN_PREFIX_STEM, russian_stem
+    words = set(_FTS_WORD.findall(content.casefold()))
+    count = 0
+    for term in terms:
+        stem = russian_stem(term)
+        if stem != term and len(stem) >= MIN_PREFIX_STEM:
+            count += any(word.startswith(stem) for word in words)
+        else:
+            count += term in words
+    return count
 
 
 def cold_recall(db: sqlite3.Connection, prompt: str, project: str, session_id: str,
@@ -208,20 +226,29 @@ def cold_recall(db: sqlite3.Connection, prompt: str, project: str, session_id: s
     terms = fts_terms(prompt)
     if not terms:
         return {"results": {}}
+    from config import get_hook_recall_min_terms, get_recall_excluded_tags
+    from memory_core.tag_exclusion import excluded_tags_predicate
+    tag_condition, tag_params = excluded_tags_predicate(get_recall_excluded_tags())
+    sources = ", ".join("?" for _ in COLD_EXCLUDED_SOURCES)
     rows = db.execute(
         "SELECT k.id, k.type, k.content, k.project, k.created_at, bm25(knowledge_fts) AS rank "
         "FROM knowledge_fts JOIN knowledge k ON k.id = knowledge_fts.rowid "
         "WHERE knowledge_fts MATCH ? AND k.status = 'active' AND k.project IN (?, ?) AND k.session_id != ? "
+        f"AND COALESCE(k.source, '') NOT IN ({sources}) AND {tag_condition} "
         "ORDER BY rank LIMIT ?",
-        (fts_query(terms), project, GENERAL_PROJECT, session_id, COLD_LIMIT + COLD_FETCH_EXTRA)).fetchall()
+        (fts_query(terms), project, GENERAL_PROJECT, session_id, *COLD_EXCLUDED_SOURCES, *tag_params,
+         COLD_CANDIDATES)).fetchall()
+    needed = min(get_hook_recall_min_terms(), len(terms))
     groups: dict[str, list[dict[str, Any]]] = {}
     for record_id, kind, content, record_project, created_at, rank in rows:
         if int(record_id) in seen:
             continue
+        matched = matched_terms(terms, content)
+        if matched < needed:
+            continue
         groups.setdefault(str(kind or "memory"), []).append({
             "id": int(record_id), "type": kind, "content": content, "project": record_project,
-            "created_at": created_at,
-            "score": len(set(terms) & set(_FTS_WORD.findall(content.casefold()))) / len(terms)})
+            "created_at": created_at, "score": matched / len(terms)})
     return {"results": groups}
 
 

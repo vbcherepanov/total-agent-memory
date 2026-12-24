@@ -28,9 +28,19 @@ pytestmark = pytest.mark.postgres
 # SQLite objects with no PostgreSQL table: FTS5 virtual tables with their shadow
 # tables (replaced by <table>_tsv side tables) and AUTOINCREMENT bookkeeping.
 FTS5_TABLES = ("knowledge_fts", "errors_fts", "atomic_facts_fts", "evidence_passages_fts", "episodes_v11_fts")
+# The trigram substring index (PostgreSQL: GIN indexes on knowledge, see PG_ONLY_INDEXES).
+SQLITE_ONLY_FTS5 = ("knowledge_trigram",)
+# The trigram index's backfill progress (high-water mark, lease): GIN needs no backfill bookkeeping.
+SQLITE_ONLY_PLAIN_TABLES = ("knowledge_trigram_state",)
 FTS5_SHADOW_SUFFIXES = ("_data", "_idx", "_content", "_docsize", "_config")
-SQLITE_ONLY_TABLES = frozenset({"sqlite_sequence", *FTS5_TABLES,
-                                *(table + suffix for table in FTS5_TABLES for suffix in FTS5_SHADOW_SUFFIXES)})
+SQLITE_ONLY_TABLES = frozenset({"sqlite_sequence", *FTS5_TABLES, *SQLITE_ONLY_FTS5, *SQLITE_ONLY_PLAIN_TABLES,
+                                *(table + suffix for table in (*FTS5_TABLES, *SQLITE_ONLY_FTS5)
+                                  for suffix in FTS5_SHADOW_SUFFIXES)})
+# pg_trgm GIN indexes with no SQLite index of the same name (knowledge_trigram's twin); built after the
+# migrations by tam_db.pg_schema.ensure_trigram_indexes (CREATE INDEX CONCURRENTLY).
+PG_ONLY_INDEXES = frozenset({"idx_knowledge_content_trgm", "idx_knowledge_context_trgm", "idx_knowledge_tags_trgm"})
+# Triggers that keep knowledge_trigram in sync; GIN needs none.
+SQLITE_ONLY_TRIGGERS = frozenset({"k_trg_i", "k_trg_u", "k_trg_d"})
 # PostgreSQL-only tables: FTS side tables, BM25 statistics, migration ledger and the
 # SQLite -> PostgreSQL migration quarantine.
 PG_ONLY_TABLES = frozenset({"knowledge_tsv", "errors_tsv", "atomic_facts_tsv", "evidence_passages_tsv",
@@ -41,7 +51,8 @@ PG_ONLY_COLUMNS = {"embeddings": ("embedding",)}
 PG_ONLY_TRIGGERS = frozenset({"episodes_v11_fts_insert", "episodes_v11_fts_update", "episodes_v11_fts_delete"})
 TYPE_MAP = {"INTEGER": "bigint", "BOOLEAN": "bigint", "TEXT": "text", "REAL": "double precision",
             "BLOB": "bytea", "JSON": "text"}
-EXPECTED_TRIGGERS = 39
+# 39 up to migration 059, +1 for 060 (orphan backfill cascade); knowledge_trigram's three are SQLITE_ONLY_TRIGGERS.
+EXPECTED_TRIGGERS = 40
 WORKSPACE_KEY = "parity-workspace"
 MASTER_KEY_BYTES = 32
 
@@ -165,11 +176,13 @@ def _pg_indexes(pg) -> dict[str, tuple[str, bool, bool, tuple[str, ...]]]:
         "FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid "
         "WHERE t.relnamespace = current_schema()::regnamespace "
         "AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = x.indexrelid)").fetchall()
-    return {row[0]: (row[1], row[2], row[3], tuple(row[4])) for row in rows if row[1] not in PG_ONLY_TABLES}
+    return {row[0]: (row[1], row[2], row[3], tuple(row[4])) for row in rows
+            if row[1] not in PG_ONLY_TABLES and row[0] not in PG_ONLY_INDEXES}
 
 
 def _sqlite_triggers(db) -> dict[str, str]:
-    return {row[0]: row[1] for row in db.execute("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger'")}
+    return {row[0]: row[1] for row in db.execute("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger'")
+            if row[0] not in SQLITE_ONLY_TRIGGERS}
 
 
 def _pg_triggers(pg) -> dict[str, str]:

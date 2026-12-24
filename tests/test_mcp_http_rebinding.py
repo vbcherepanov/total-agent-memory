@@ -174,17 +174,28 @@ def test_allowed_hosts_cover_loopback_bind_and_env(server_module) -> None:
     assert {"mem.lan", "mem.lan:*", "box.example", "box.example:*"} <= set(extra)
 
 
-@pytest.mark.parametrize("value", ("127.0.0.1:3737", "localhost", "[::1]:1", "evil.example:3737",
-                                   "127.0.0.1.evil.example:3737", "localhost:", "", None))
-def test_fallback_matching_equals_mcp_middleware(server_module, value: str | None) -> None:
-    security = pytest.importorskip("mcp.server.transport_security")
+HOST_CASES = (("127.0.0.1:3737", True), ("localhost", True), ("[::1]:1", True), ("LocalHost:3737", True),
+              ("evil.example:3737", False), ("127.0.0.1.evil.example:3737", False), ("localhost:", False),
+              ("localhost:80a", False), ("localhost:evil.example", False), ("", False), (None, False))
+# mcp before 2.4 accepts any text after `name:` and compares case-sensitively; the guard follows 2.4.
+OLD_MCP_DIFFERS = {"localhost:", "localhost:80a", "localhost:evil.example", "LocalHost:3737"}
+
+
+@pytest.mark.parametrize(("value", "allowed"), HOST_CASES)
+def test_fallback_matching_is_strict_and_agrees_with_mcp(server_module, value: str | None, allowed: bool) -> None:
     hosts, origins = server_module._http_allowed_hosts("127.0.0.1", {})
+    assert server_module._http_pattern_match(value, hosts) is allowed
+    origin = "http://" + value if value else None
+    if origin:
+        assert server_module._http_pattern_match(origin, origins) is allowed
+    security = pytest.importorskip("mcp.server.transport_security")
     reference = security.TransportSecurityMiddleware(security.TransportSecuritySettings(
         enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins))
-    assert server_module._http_pattern_match(value, hosts) == reference._validate_host(value)
-    if value:
-        origin = "http://" + value
-        assert server_module._http_pattern_match(origin, origins) == reference._validate_origin(origin)
+    strict_mcp = hasattr(security, "_is_allowed")
+    if strict_mcp or value not in OLD_MCP_DIFFERS:
+        assert reference._validate_host(value) is allowed
+        if origin:
+            assert reference._validate_origin(origin) is allowed
 
 
 def test_fallback_guard_refuses_foreign_host_and_origin(server_module) -> None:
