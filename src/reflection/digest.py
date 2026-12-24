@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 
+import config
 from text_equivalence import TOKEN_RE, same_values
 
 LOG = lambda msg: sys.stderr.write(f"[memory-reflection] {msg}\n")
@@ -114,6 +115,7 @@ class DigestPhase:
             "duplicates_merged": 0,
             "decay": {"checked": 0, "archived": 0, "kept": 0},
             "contradictions_found": 0,
+            "contradictions": [],
             "contradictions_resolved": 0,
             "orphan_nodes_removed": 0,
             "weak_edges_removed": 0,
@@ -132,12 +134,16 @@ class DigestPhase:
         try:
             contradictions = self.find_contradictions()
             stats["contradictions_found"] = len(contradictions)
-            for c in contradictions:
-                try:
-                    self.resolve_contradiction(c["old_id"], c["new_id"])
-                    stats["contradictions_resolved"] += 1
-                except Exception as e:
-                    LOG(f"resolve_contradiction error for {c}: {e}")
+            # The heuristic has no model behind it and flags valid records, so by default the
+            # pairs are only reported; MEMORY_DIGEST_RESOLVE_CONTRADICTIONS restores superseding.
+            stats["contradictions"] = contradictions
+            if config.get_digest_resolve_contradictions():
+                for c in contradictions:
+                    try:
+                        self.resolve_contradiction(c["old_id"], c["new_id"])
+                        stats["contradictions_resolved"] += 1
+                    except Exception as e:
+                        LOG(f"resolve_contradiction error for {c}: {e}")
         except Exception as e:
             LOG(f"find_contradictions error: {e}")
 

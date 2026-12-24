@@ -1,38 +1,43 @@
-"""Check for updates and (optionally) notify the user.
+"""Scheduled check for a newer total-agent-memory release; optionally installs it.
 
-Three sources, tried in order:
-  1. GitHub releases   — if `UPDATE_GH_REPO` set (e.g. "owner/repo")
-  2. Local git remote  — if repo has a tracked upstream
-  3. Skip silently     — no remote configured
+Source of truth: the GitHub releases API of the repository in UPDATE_GH_REPO (default
+vbcherepanov/total-agent-memory), PyPI as the fallback. One anonymous HTTPS GET at most once a day; the answer
+is cached in the memory dir. The result is logged to <memory dir>/logs/update.log and summarised in
+<memory dir>/update-status.json.
 
-Notifies via macOS `osascript display notification` when a newer version is
-available. Designed for cron / LaunchAgent (e.g. weekly).
+Settings (environment):
+    TAM_UPDATE_CHECK   0/false switches the scheduled check off entirely (default on)
+    UPDATE_GH_REPO     owner/repo to read releases from
+    TAM_AUTO_UPDATE    1/true installs patch and minor releases (default off); a new major version only notifies
 
 Usage:
-    ~/claude-memory-server/.venv/bin/python src/tools/check_updates.py [--apply]
+    python src/tools/check_updates.py [--apply]
 
-  --apply       — invoke `update.sh` on its own when a new version is found
-                  (default: notify only)
+  --apply   install the newer release now, including a major one (same code path as `tam update --yes`)
 """
 
 from __future__ import annotations
 
-import json
-import os
+import argparse
+import platform
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+
+from updater import Outcome, Updater  # noqa: E402
+
+NOTIFY_TIMEOUT_SEC = 5
+NOTIFY_TITLE = "Total Agent Memory update"
+# Outcomes worth a desktop notification.
+NOTIFY_STATUSES = frozenset({"available", "manual", "notify-only", "refused", "updated", "failed", "deferred"})
 
 
 def _log(msg: str) -> None:
-    sys.stderr.write(f"[check-updates] {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n")
+    sys.stderr.write(f"[check-updates] {msg}\n")
     sys.stderr.flush()
 
 
@@ -42,48 +47,6 @@ def current_version() -> str:
         return VERSION
     except Exception:
         return "0.0.0"
-
-
-def latest_from_github(repo: str) -> str | None:
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
-    try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            data = json.loads(r.read())
-        tag = (data.get("tag_name") or "").lstrip("v").strip()
-        return tag or None
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, OSError):
-        return None
-
-
-def latest_from_git_remote() -> str | None:
-    if not (ROOT / ".git").is_dir():
-        return None
-    try:
-        subprocess.run(
-            ["git", "fetch", "--tags", "--quiet"], cwd=ROOT, check=True, timeout=10
-        )
-        out = subprocess.run(
-            ["git", "tag", "--sort=-version:refname"],
-            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=5,
-        ).stdout.strip().splitlines()
-        return out[0].lstrip("v") if out else None
-    except (subprocess.SubprocessError, FileNotFoundError):
-        return None
-
-
-def _vparse(v: str) -> tuple[int, ...]:
-    parts: list[int] = []
-    for p in v.split("."):
-        try:
-            parts.append(int(p))
-        except ValueError:
-            parts.append(0)
-    return tuple(parts)
-
-
-def is_newer(remote: str, local: str) -> bool:
-    return _vparse(remote) > _vparse(local)
 
 
 def _osa_escape(s: str) -> str:
@@ -102,64 +65,51 @@ def _osa_escape(s: str) -> str:
 
 
 def notify(title: str, message: str) -> None:
+    """Best effort: a macOS notification; elsewhere the log line already written is the notification."""
+    if platform.system() != "Darwin":
+        return
     try:
-        safe_title = _osa_escape(title)
-        safe_msg = _osa_escape(message)
-        script = (
-            f'display notification "{safe_msg}" '
-            f'with title "{safe_title}" sound name "Glass"'
-        )
-        subprocess.run(
-            ["osascript", "-e", script],
-            check=False, timeout=5,
-        )
-    except Exception:
+        script = f'display notification "{_osa_escape(message)}" with title "{_osa_escape(title)}" sound name "Glass"'
+        subprocess.run(["osascript", "-e", script], check=False, timeout=NOTIFY_TIMEOUT_SEC)
+    except (OSError, subprocess.SubprocessError):
         pass
 
 
-def main() -> int:
-    apply = "--apply" in sys.argv
-
-    cur = current_version()
-    _log(f"current: v{cur}")
-
-    remote: str | None = None
-    repo = os.environ.get("UPDATE_GH_REPO", "").strip()
-    if repo:
-        remote = latest_from_github(repo)
-        _log(f"github {repo}: latest = {remote or 'unknown'}")
-    if remote is None:
-        remote = latest_from_git_remote()
-        if remote:
-            _log(f"git remote tag: {remote}")
-
-    if not remote:
-        _log("no remote source configured — skipping")
-        return 0
-
-    if not is_newer(remote, cur):
-        _log(f"up to date (cur=v{cur}, remote=v{remote})")
-        return 0
-
-    msg = f"v{cur} → v{remote} available"
-    _log(msg)
-    notify("claude-total-memory update", msg)
-
+def run_check(updater: Updater, *, enabled: bool, auto: bool, apply: bool,
+              notifier: Callable[[str, str], None] = notify) -> Outcome | None:
+    """One scheduled pass. Returns None when the check is switched off (no network call is made)."""
+    if not enabled:
+        updater.log("update check disabled (TAM_UPDATE_CHECK)")
+        return None
     if apply:
-        _log("running update.sh")
-        try:
-            subprocess.run(
-                ["bash", str(ROOT / "update.sh")],
-                cwd=ROOT, check=True, timeout=600,
-            )
-            _log("update.sh succeeded")
-        except subprocess.SubprocessError as e:
-            _log(f"update.sh failed: {e}")
-            return 1
+        outcome = updater.apply(allow_major=True)
+    elif auto:
+        outcome = updater.apply(allow_major=False, automatic=True)
     else:
-        _log("notify-only mode (use --apply to run update.sh)")
+        outcome = updater.check()
+    if outcome.status in NOTIFY_STATUSES:
+        notifier(NOTIFY_TITLE, outcome.message)
+    return outcome
 
-    return 0
+
+def main(argv: list[str] | None = None, *, updater: Updater | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check for a newer total-agent-memory release.")
+    parser.add_argument("--apply", action="store_true", help="install the newer release now, including a major one")
+    args = parser.parse_args(argv)
+    from config import get_auto_update_enabled, get_update_check_enabled, get_update_repo
+
+    if updater is None:
+        from paths import memory_dir
+        from update_cli import build_updater
+
+        updater = build_updater(memory_dir(), current_version(), get_update_repo())
+    outcome = run_check(updater, enabled=get_update_check_enabled(), auto=get_auto_update_enabled(),
+                        apply=args.apply)
+    if outcome is None:
+        _log("disabled by TAM_UPDATE_CHECK")
+        return 0
+    _log(outcome.message)
+    return 1 if outcome.status == "failed" else 0
 
 
 if __name__ == "__main__":

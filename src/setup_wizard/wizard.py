@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from setup_wizard import company, personal
+from setup_wizard import clients, company, personal
 from setup_wizard.contracts import (
     CompanyRecord,
     PersonalRecord,
@@ -64,8 +64,9 @@ def describe(record: SetupRecord) -> list[str]:
 
 
 class Wizard:
-    def __init__(self, ctx: Context, record_path: Path, verify: bool = True, steps: list[Step] | None = None):
-        self.ctx, self.record_path, self.verify = ctx, record_path, verify
+    def __init__(self, ctx: Context, record_path: Path, verify: bool = True, steps: list[Step] | None = None,
+                 dry_run: bool = False):
+        self.ctx, self.record_path, self.verify, self.dry_run = ctx, record_path, verify, dry_run
         self.steps = steps if steps is not None else registry()
         self.say = ctx.prompter.say
 
@@ -78,6 +79,8 @@ class Wizard:
             plan = self._plan()
             for action in plan.actions:
                 action.prepare()
+            if self.dry_run:
+                return self._dry_run(plan)
         except KeyboardInterrupt:
             self.say()
             self.say("Setup cancelled. Nothing was changed.")
@@ -132,7 +135,18 @@ class Wizard:
         for label, value in rows:
             self.say(f"    {label.ljust(width)}  {value}")
         self.say()
-        return self.ctx.prompter.confirm("apply", "Apply these settings?", True)
+        return self.dry_run or self.ctx.prompter.confirm("apply", "Apply these settings?", True)
+
+    def _dry_run(self, plan: Plan) -> Outcome:
+        """Report what applying would do to each client config; nothing is written."""
+        for change in plan.internal.get(personal.CLIENT_CHANGES, []):
+            for line in clients.describe_change(change, self.ctx.host):
+                self.say("  DRY-RUN: " + line)
+        for action in plan.actions:
+            if action.label != personal.REGISTER_LABEL:
+                self.say(f"  DRY-RUN: would also: {action.label}")
+        self.say("  DRY-RUN: nothing was written.")
+        return Outcome(0, plan=plan)
 
     def _plan(self) -> Plan:
         plan = Plan()

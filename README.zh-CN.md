@@ -11,7 +11,7 @@
 >
 > 网站与文档：**[totalmemory.dev](https://totalmemory.dev)** · [快速开始](https://totalmemory.dev/docs/quick-start) · [Claude Code 指南](https://totalmemory.dev/docs/claude-code) · [基准测试](https://totalmemory.dev/benchmarks) · [与其他工具比较](https://totalmemory.dev/compare)
 
-[![版本](https://img.shields.io/badge/version-15.0.3-8ad.svg)](https://pypi.org/project/total-agent-memory/)
+[![版本](https://img.shields.io/badge/version-15.1.0-8ad.svg)](https://pypi.org/project/total-agent-memory/)
 [![PyPI](https://img.shields.io/badge/PyPI-total--agent--memory-3776AB.svg)](https://pypi.org/project/total-agent-memory/)
 [![npm](https://img.shields.io/badge/npm-total--agent--memory-cb3837.svg)](https://www.npmjs.com/package/total-agent-memory)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg)](https://github.com/vbcherepanov/total-agent-memory/pkgs/container/total-agent-memory)
@@ -59,12 +59,17 @@ sentence-transformers 的重排器会引入 PyTorch，需要单独安装：
 向导会询问使用个人模式（“Just me”）还是公司服务器（“Company server”），
 检测 Claude Code、Claude Desktop、Codex、Cursor、Windsurf、Gemini CLI、Cline 和 OpenCode，
 并向你选择的客户端注册服务器，详见[设置向导](docs/SETUP_WIZARD.md)。
+`tam setup --dry-run` 只显示将要写入的内容而不写入，`tam doctor` 用于检查安装结果。
+
+**让智能体来安装。** 把下面这句话交给编码智能体：
+“按照 https://github.com/vbcherepanov/total-agent-memory/blob/main/INSTALL_FOR_AGENTS.md 安装 total-agent-memory”。
+[操作手册](INSTALL_FOR_AGENTS.md)（英文）会在每次修改前先预览。
 
 **其他安装方式：**
 
 | 方式 | 命令 |
 |---|---|
-| Docker（linux/amd64、linux/arm64） | `docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.3` — HTTP MCP 地址为 `:3737/mcp`，管理页面为 `:37737`；两者均需使用 `~/.tam/state/http-token` 中的令牌。MCP 使用 `Authorization: Bearer`；管理页面打开 `/login#token=...`，令牌保留在 URL 片段中，并换取不透明的会话 Cookie |
+| Docker（linux/amd64、linux/arm64） | `docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.1.0` — HTTP MCP 地址为 `:3737/mcp`，管理页面为 `:37737`；两者均需使用 `~/.tam/state/http-token` 中的令牌。MCP 使用 `Authorization: Bearer`；管理页面打开 `/login#token=...`，令牌保留在 URL 片段中，并换取不透明的会话 Cookie |
 | npx 连接器 | `npx -y total-agent-memory connect claude-code`（也可选择 `codex`、`cursor`、`cline`、`continue`、`aider`、`windsurf`、`gemini-cli`、`opencode`） |
 | Claude Code 插件（含服务器、Skill 和自动捕获钩子） | `/plugin marketplace add vbcherepanov/total-agent-memory`<br>`/plugin install total-agent-memory@vbcherepanov` |
 | 来自[独立插件仓库](https://github.com/vbcherepanov/total-agent-memory-plugin)的 Claude Code 和 Cowork 插件（含服务器和 Skill，不含钩子；需要 [uv](https://docs.astral.sh/uv/)） | `/plugin marketplace add vbcherepanov/total-agent-memory-plugin`<br>`/plugin install total-agent-memory@vbcherepanov` |
@@ -225,10 +230,9 @@ LongMemEval 与 BEAM、由 LLM 评判的准确率，以及与 Mem0 Platform 的�
 
 ## 引用
 
-介绍 TAM 的论文正在 Journal of Open Source Software 审稿，见 [paper/paper.md](paper/paper.md)。
-正式发表前，请引用软件和预印本：
+引用 TAM 时，请引用软件和预印本：
 
-> Cherepanov, V. total-agent-memory (version 15.0.3) [software].
+> Cherepanov, V. total-agent-memory (version 15.1.0) [software].
 > https://github.com/vbcherepanov/total-agent-memory
 >
 > 预印本：[doi:10.5281/zenodo.23011523](https://doi.org/10.5281/zenodo.23011523)
@@ -240,7 +244,15 @@ LongMemEval 与 BEAM、由 LLM 评判的准确率，以及与 Mem0 Platform 的�
 欢迎提交 Issue、Pull Request 和基准复现结果。
 开发环境、PR 规则和提交约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 安全问题请按 [SECURITY.md](SECURITY.md) 中的方式私下报告。
-可通过 [PayPal](https://PayPal.Me/vbcherepanov) 捐赠支持开发。
+
+## 支持本项目
+
+TAM 由一名独立开发者编写和维护，背后没有公司或基金资助。如果它为你节省了时间，可以通过以下方式支持：
+
+- [GitHub Sponsors](https://github.com/sponsors/vbcherepanov)：按月或一次性赞助。
+- [PayPal](https://PayPal.Me/vbcherepanov)：一次性捐赠。
+
+点一个 Star、提交缺陷报告或复现基准测试同样是帮助。
 
 ## 许可证
 

@@ -132,3 +132,37 @@ def test_near_duplicates_with_one_typo_are_still_found(db):
     _add(db, 1, "The release train leaves every second Tuesday after the QA signoff", "2026-03-02")
     _add(db, 2, "The release train leaves every second Tuesday after the QA sign off", "2026-03-01")
     assert DigestPhase(db).merge_duplicates() == 1
+
+
+def _contradicting_pair(db):
+    db.execute("CREATE TABLE graph_nodes(id TEXT PRIMARY KEY, name TEXT)")
+    db.execute("INSERT INTO graph_nodes VALUES('n1','redis')")
+    _add(db, 1, "We cache sessions in redis because it is fast and simple", "2026-01-01T00:00:00Z")
+    _add(db, 2, "Deploy pipeline pushes docker images nightly to the registry", "2026-02-01T00:00:00Z")
+    for kid in (1, 2):
+        db.execute("INSERT INTO knowledge_nodes VALUES(?, 'n1', 'mentions', 1.0)", (kid,))
+    db.commit()
+
+
+def _statuses(db):
+    return {r["id"]: r["status"] for r in db.execute("SELECT id, status FROM knowledge")}
+
+
+def test_run_only_reports_contradictions_by_default(db, monkeypatch):
+    monkeypatch.delenv("MEMORY_DIGEST_RESOLVE_CONTRADICTIONS", raising=False)
+    _contradicting_pair(db)
+    stats = DigestPhase(db).run()
+    assert stats["contradictions_found"] == 1
+    assert stats["contradictions_resolved"] == 0
+    assert [(c["old_id"], c["new_id"]) for c in stats["contradictions"]] == [(1, 2)]
+    assert _statuses(db) == {1: "active", 2: "active"}
+
+
+def test_run_resolves_contradictions_when_enabled(db, monkeypatch):
+    monkeypatch.setenv("MEMORY_DIGEST_RESOLVE_CONTRADICTIONS", "1")
+    _contradicting_pair(db)
+    stats = DigestPhase(db).run()
+    assert stats["contradictions_found"] == 1
+    assert stats["contradictions_resolved"] == 1
+    assert _statuses(db)[1] == "superseded"
+    assert _statuses(db)[2] == "active"

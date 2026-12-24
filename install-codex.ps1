@@ -114,7 +114,7 @@ $env:PYTHONPATH = Join-Path $InstallDir "src"
 try {
     & $VenvPython -m setup_wizard.register --client codex --memory-dir $MemoryDir --command $VenvPython --arg $SrvPath `
         --env "TAM_MEMORY_DIR=$MemoryDir" --env "CLAUDE_MEMORY_DIR=$MemoryDir" --env "MEMORY_TRIPLE_TIMEOUT_SEC=120" --env "MEMORY_ENRICH_TIMEOUT_SEC=90" `
-        --env "MEMORY_REPR_TIMEOUT_SEC=120" --env "MEMORY_TRIPLE_MAX_PREDICT=512"
+        --env "MEMORY_REPR_TIMEOUT_SEC=120" --env "MEMORY_TRIPLE_MAX_PREDICT=1024"
     if ($LASTEXITCODE -ne 0) { throw "Codex registration failed (see the message above)" }
 } finally {
     $env:PYTHONPATH = $previousPythonPath

@@ -50,6 +50,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--non-interactive", action="store_true", help="take every answer from flags (installers, Docker)")
     p.add_argument("--json", action="store_true", help="with --non-interactive: print the result as JSON on stdout")
     p.add_argument("--skip-verify", action="store_true", help="do not start the server to check the result")
+    p.add_argument("--dry-run", action="store_true",
+                   help="show which client config entries would be added or replaced, then stop; writes nothing")
     p.add_argument("--memory-dir", type=Path, help="personal memory directory (default: TAM_MEMORY_DIR or ~/.tam)")
     p.add_argument("--mode", choices=("personal", "company"))
     personal = p.add_argument_group("personal mode")
@@ -165,7 +167,7 @@ def main(argv: Sequence[str] | None = None, first_run: bool = False, environ: Ma
         ctx = Context(prompter=prompter, host=host, install_root=install_root(), memory_dir=memory_dir,
                       previous=previous if args.reconfigure else None, base=previous,
                       preset_mode=args.mode if not args.non_interactive else None)
-        outcome = Wizard(ctx, path, verify=not args.skip_verify).run()
+        outcome = Wizard(ctx, path, verify=not args.skip_verify, dry_run=args.dry_run).run()
     except UsageError as exc:
         report.write(f"tam setup: {exc}\n")
         return USAGE_ERROR

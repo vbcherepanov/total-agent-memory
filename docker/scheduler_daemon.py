@@ -54,7 +54,7 @@ def _job_orphan_backfill(heartbeat: Heartbeat) -> None:
     if not os.path.exists(runner):
         _log(f"skip orphan_backfill — {runner} missing")
         return
-    _run([PY, runner, "--min-mentions=1", "--limit=500", "--trigger-now"], heartbeat)
+    _run([PY, runner, "--min-mentions=3", "--limit=500", "--trigger-now"], heartbeat)
 
 
 def _job_check_updates(heartbeat: Heartbeat) -> None:

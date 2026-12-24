@@ -15,6 +15,7 @@ from pathlib import Path
 
 from setup_wizard.clients import ConfigError, Host, proxy_entry, read_json, server_entry
 from setup_wizard.files import atomic_write
+from setup_wizard.safe_write import WriteOutcome, safe_replace
 
 EXECUTABLE_MODE = 0o755
 SKILLS = ("memory-protocol", "onboard", "onboard-report", "report")
@@ -210,6 +211,11 @@ def write_provenance_marker(claude_dir: Path, url: str | None = None) -> Path:
 
 
 def apply_hooks(hook_plan: HookPlan) -> tuple[int, int]:
+    return write_hooks(hook_plan)[:2]
+
+
+def write_hooks(hook_plan: HookPlan) -> tuple[int, int, WriteOutcome]:
+    """Copy scripts and register them in settings.json (backed up and verified); also reports the settings write."""
     copied = skipped = 0
     for source, destination in hook_plan.scripts:
         if destination.exists() and not hook_plan.overwrite:
@@ -227,9 +233,60 @@ def apply_hooks(hook_plan: HookPlan) -> tuple[int, int]:
         copied += 1
     for destination, text in hook_plan.generated:
         atomic_write(destination, text)
-    atomic_write(hook_plan.settings, hook_plan.text)
+    expected = _hook_commands(json.loads(hook_plan.text))
+    outcome = safe_replace(hook_plan.settings, hook_plan.text, None,
+                           _settings_check(hook_plan.settings, expected, frozenset()))
     write_provenance_marker(hook_plan.settings.parent)
-    return copied, skipped
+    return copied, skipped, outcome
+
+
+def describe_hooks(hook_plan: HookPlan) -> list[str]:
+    """Dry-run report lines for the Claude Code hooks."""
+    target = hook_plan.settings.parent / "hooks"
+    lines = [f"Claude Code hooks: {len(hook_plan.scripts)} script(s) would be copied to {target} "
+             f"(existing ones are kept unless overwrite is on)"]
+    if hook_plan.plugin_active:
+        lines.append(f"  {hook_plan.settings}: the {PLUGIN_NAME} plugin is enabled and provides the hooks; none would be added")
+    elif not hook_plan.added:
+        lines.append(f"  {hook_plan.settings}: hooks already present, nothing would be written and no backup made")
+    else:
+        lines.append(f"  {hook_plan.settings}: would add hook entries for {', '.join(sorted(set(hook_plan.added)))}")
+    return lines
+
+
+def describe_hook_removal(removal: "HookRemoval | None", settings: Path) -> list[str]:
+    if removal is None:
+        return [f"Claude Code hooks: {settings}: no TAM hook entries, nothing would be written"]
+    return [f"Claude Code hooks: {removal.settings}: would remove the TAM hook entries "
+            "(a backup is made first); your own hooks stay"]
+
+
+def _hook_commands(settings: dict) -> set[str]:
+    hooks = settings.get("hooks")
+    return {hook["command"] for blocks in (hooks.values() if isinstance(hooks, dict) else ())
+            if isinstance(blocks, list) for block in blocks if isinstance(block, dict)
+            for hook in block.get("hooks", []) if isinstance(hook, dict) and isinstance(hook.get("command"), str)}
+
+
+def _settings_check(path: Path, expected: set[str], removed: frozenset[str]):
+    """Verifier for a settings.json write: other keys and every hook that is not ours survive; ours are as planned."""
+    def verify(before: bytes | None) -> None:
+        after = read_json(path)
+        old = json.loads(before.decode("utf-8")) if before and before.strip() else {}
+        for key, value in old.items():
+            if key != "hooks" and after.get(key, _ABSENT) != value:
+                raise ConfigError(f"top-level key '{key}' changed")
+        present = _hook_commands(after)
+        if not (_hook_commands(old) - removed) <= present:
+            raise ConfigError("a hook entry that is not ours was lost")
+        if not expected <= present:
+            raise ConfigError("a planned hook entry is missing")
+        if removed & present:
+            raise ConfigError("a TAM hook entry is still present")
+    return verify
+
+
+_ABSENT = object()
 
 
 BACKUP_SUFFIX = ".bak"
@@ -265,8 +322,15 @@ def refresh_installed_hooks(root: Path, host: Host, memory_dir: Path | None = No
     return written
 
 
-def remove_hooks(host: Host) -> Path | None:
-    """Drop the hook entries this module registers; the scripts stay in ~/.claude/hooks."""
+@dataclass(frozen=True)
+class HookRemoval:
+    settings: Path
+    text: str
+    ours: frozenset[str]
+
+
+def plan_hook_removal(host: Host) -> HookRemoval | None:
+    """settings.json without the hook entries this module registers, or None when there are none."""
     settings = host.home / ".claude" / "settings.json"
     if not settings.is_file():
         return None
@@ -288,8 +352,20 @@ def remove_hooks(host: Host) -> Path | None:
             del data["hooks"][event]
     if not changed:
         return None
-    atomic_write(settings, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    return settings
+    return HookRemoval(settings, json.dumps(data, indent=2, ensure_ascii=False) + "\n", frozenset(ours))
+
+
+def apply_hook_removal(removal: HookRemoval) -> WriteOutcome:
+    return safe_replace(removal.settings, removal.text, None, _settings_check(removal.settings, set(), removal.ours))
+
+
+def remove_hooks(host: Host) -> Path | None:
+    """Drop the hook entries this module registers; the scripts stay in ~/.claude/hooks."""
+    removal = plan_hook_removal(host)
+    if removal is None:
+        return None
+    apply_hook_removal(removal)
+    return removal.settings
 
 
 def skill_copies(root: Path, host: Host, clients: list[str]) -> list[tuple[Path, Path]]:

@@ -53,8 +53,8 @@ def pick_scope(depth: dict[str, int], override: str = "auto") -> str:
     if total_pending == 0:
         return "quick"
     # Any pending work → fast drain path only (skip expensive digest+synthesize).
-    # digest runs on the hourly StartInterval cron anyway — no need to block
-    # on-save reflection with it. Explicit --scope=full still works.
+    # The auto scope never runs the full digest (it picks only quick or drain);
+    # the digest runs with an explicit --scope=full or --scope=weekly.
     return "drain"
 
 

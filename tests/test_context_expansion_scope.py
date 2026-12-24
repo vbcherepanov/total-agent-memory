@@ -21,6 +21,7 @@ def test_mcp_expansion_obeys_search_scope(store_backend, tmp_path, monkeypatch, 
     monkeypatch.setattr(server, '_STORE_OWNER', None)
     monkeypatch.setenv('MEMORY_RECALL_EXCLUDE', '1')
     monkeypatch.setenv('MEMORY_RECALL_EXCLUDED_TAGS', 'recovery')
+    monkeypatch.setenv('MEMORY_RECALL_ADDITIONAL_SOLUTIONS', '1')
     monkeypatch.setattr(server, '_get_v5', lambda *args: SimpleNamespace(on_query=lambda *args, **kwargs: {}))
     try:
         graph = GraphStore(store.db)

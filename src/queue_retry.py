@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 
 DEFAULT_RETRY_BASE_SEC = 30.0
@@ -121,8 +122,12 @@ def defer_row(db: sqlite3.Connection, table: str, item_id: int, error: str, max_
 
 
 def reclaim_stale_processing(db: sqlite3.Connection, table: str, max_attempts: int,
-                             stale_minutes: int = STALE_PROCESSING_MINUTES) -> int:
-    """Return rows stuck in 'processing' (killed worker) to 'pending', or fail them past max_attempts."""
+                             stale_minutes: int = STALE_PROCESSING_MINUTES,
+                             exclude_ids: Collection[int] = ()) -> int:
+    """Return rows stuck in 'processing' (killed worker) to 'pending', or fail them past max_attempts.
+
+    `exclude_ids` are rows this process is still working on: they are never reclaimed, however old.
+    """
     _check_table(table)
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).strftime(_QUEUE_STAMP)
     stale = db.execute(
@@ -130,6 +135,8 @@ def reclaim_stale_processing(db: sqlite3.Connection, table: str, max_attempts: i
         "WHERE status = 'processing' AND (claimed_at IS NULL OR claimed_at < ?)",
         (cutoff,),
     ).fetchall()
+    skip = frozenset(exclude_ids)
+    stale = [row for row in stale if row[0] not in skip]
     for item_id, knowledge_id, attempts in stale:
         if db.execute(
             f"SELECT 1 FROM {table} WHERE knowledge_id = ? AND status = 'pending' LIMIT 1",  # noqa: S608
@@ -147,3 +154,49 @@ def reclaim_stale_processing(db: sqlite3.Connection, table: str, max_attempts: i
         )
     db.commit()
     return len(stale)
+
+
+def claim_is_current(db: sqlite3.Connection, table: str, item_id: int, claimed_at: str | None) -> bool:
+    """True while the row is still 'processing' under the claim stamped `claimed_at`.
+
+    A reclaim sets the row back to pending and a new claim stamps a new time, so a
+    drain that lost its claim sees False and must not write the row.
+    """
+    _check_table(table)
+    row = db.execute(
+        f"SELECT 1 FROM {table} WHERE id = ? AND status = 'processing' AND claimed_at IS ?",  # noqa: S608
+        (item_id, claimed_at),
+    ).fetchone()
+    return row is not None
+
+
+def failed_breakdown(db: sqlite3.Connection, table: str) -> dict[str, int]:
+    """Split failed rows into re-runs (the knowledge_id also has a done row) and rows with no data."""
+    _check_table(table)
+    row = db.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM {table} d "  # noqa: S608 - table is allowlisted
+        f"WHERE d.knowledge_id = f.knowledge_id AND d.status = 'done')), 0) "
+        f"FROM {table} f WHERE f.status = 'failed'"
+    ).fetchone()
+    failed, reruns = int(row[0] or 0), int(row[1] or 0)
+    return {"failed": failed, "failed_reruns": reruns, "failed_no_data": failed - reruns}
+
+
+def retry_failed_rows(db: sqlite3.Connection, table: str) -> int:
+    """Move failed rows back to pending; returns how many were re-queued.
+
+    Attempts and deferrals restart from 0, last_error is kept for diagnosis. A
+    knowledge_id that already has a pending row (UNIQUE(knowledge_id, status))
+    just loses its failed row: the pending one will do the work.
+    """
+    _check_table(table)
+    db.execute(
+        f"DELETE FROM {table} WHERE status = 'failed' AND knowledge_id IN "  # noqa: S608 - table is allowlisted
+        f"(SELECT knowledge_id FROM {table} WHERE status = 'pending')"
+    )
+    cursor = db.execute(
+        f"UPDATE {table} SET status = 'pending', attempts = 0, deferrals = 0, "  # noqa: S608 - table is allowlisted
+        "next_attempt_at = NULL, claimed_at = NULL WHERE status = 'failed'"
+    )
+    db.commit()
+    return cursor.rowcount

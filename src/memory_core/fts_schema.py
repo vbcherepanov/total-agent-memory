@@ -39,6 +39,53 @@ END;
 SCOPED_BM25_WEIGHTS = "1.0, 1.0, 1.0, 0.0"
 
 
+# Substring index: FTS5's trigram tokenizer over the same text columns (migration 061).
+# It is external-content, so it stores trigram postings only, never a second copy of the text.
+# It has no `fts_project` column: a trigram of the token would index every project twice;
+# a scoped search filters by `knowledge.project` after the lookup instead.
+#
+# Existing rows are indexed in the background, never inside the migration. knowledge_trigram_state
+# holds the progress: rows with id in (high_water, ceiling] are not indexed yet and the backfill
+# will read them, so the triggers leave them alone (an FTS5 'delete' of a posting that was never
+# added, or a second insert of one rowid, corrupts an external-content index). Rows above the
+# ceiling are new and go through the triggers; rows up to high_water are indexed. The ceiling is
+# the largest id at creation time; ids are AUTOINCREMENT, so a new row never lands below it.
+# lease_token/lease_until let one process at a time run the backfill.
+KNOWLEDGE_TRIGRAM_DDL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_trigram USING fts5(
+    content, context, tags, content='knowledge', content_rowid='id', tokenize='trigram'
+);
+CREATE TABLE IF NOT EXISTS knowledge_trigram_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    high_water INTEGER NOT NULL DEFAULT 0,
+    ceiling INTEGER NOT NULL DEFAULT 0,
+    lease_token TEXT,
+    lease_until REAL NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO knowledge_trigram_state(id, high_water, ceiling)
+SELECT 1, 0, COALESCE(MAX(id), 0) FROM knowledge;
+CREATE TRIGGER IF NOT EXISTS k_trg_i AFTER INSERT ON knowledge
+WHEN NOT EXISTS (SELECT 1 FROM knowledge_trigram_state WHERE new.id > high_water AND new.id <= ceiling) BEGIN
+    INSERT INTO knowledge_trigram(rowid, content, context, tags)
+    VALUES (new.id, new.content, new.context, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS k_trg_u AFTER UPDATE OF content, context, tags ON knowledge
+WHEN NOT EXISTS (SELECT 1 FROM knowledge_trigram_state WHERE old.id > high_water AND old.id <= ceiling) BEGIN
+    INSERT INTO knowledge_trigram(knowledge_trigram, rowid, content, context, tags)
+    VALUES ('delete', old.id, old.content, old.context, old.tags);
+    INSERT INTO knowledge_trigram(rowid, content, context, tags)
+    VALUES (new.id, new.content, new.context, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS k_trg_d AFTER DELETE ON knowledge
+WHEN NOT EXISTS (SELECT 1 FROM knowledge_trigram_state WHERE old.id > high_water AND old.id <= ceiling) BEGIN
+    INSERT INTO knowledge_trigram(knowledge_trigram, rowid, content, context, tags)
+    VALUES ('delete', old.id, old.content, old.context, old.tags);
+END;
+"""
+
+TRIGRAM_TRIGGERS = ("k_trg_i", "k_trg_u", "k_trg_d")
+
+
 def project_token(project: str) -> str:
     """The `fts_project` token of `project`; matches SQL `'p' || lower(hex(project))`."""
     return "p" + project.encode("utf-8").hex()
@@ -57,4 +104,31 @@ def recreate_knowledge_fts(db: sqlite3.Connection) -> None:
     db.execute("DROP TABLE IF EXISTS knowledge_fts")
     db.executescript(KNOWLEDGE_FTS_DDL)
     db.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('rebuild')")
+    db.commit()
+
+
+def drop_knowledge_trigram(db: sqlite3.Connection) -> None:
+    """Drop the substring index with its triggers and state; tolerates any part being gone."""
+    for trigger in TRIGRAM_TRIGGERS:
+        db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+    db.execute("DROP TABLE IF EXISTS knowledge_trigram")
+    db.execute("DROP TABLE IF EXISTS knowledge_trigram_state")
+
+
+def create_knowledge_trigram(db: sqlite3.Connection) -> None:
+    """Create an empty `knowledge_trigram`, its triggers and a state that marks every current row unindexed.
+
+    Cheap whatever the size of `knowledge`: rows are indexed later by memory_core.substring_index.backfill.
+    Needs an SQLite with the trigram tokenizer; see memory_core.substring_index.trigram_supported.
+    """
+    drop_knowledge_trigram(db)
+    db.executescript(KNOWLEDGE_TRIGRAM_DDL)
+    db.commit()
+
+
+def recreate_knowledge_trigram(db: sqlite3.Connection) -> None:
+    """Drop and rebuild `knowledge_trigram` synchronously from `knowledge` (the explicit rebuild tool)."""
+    create_knowledge_trigram(db)
+    db.execute("INSERT INTO knowledge_trigram(knowledge_trigram) VALUES('rebuild')")
+    db.execute("UPDATE knowledge_trigram_state SET high_water = ceiling")
     db.commit()

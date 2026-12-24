@@ -188,12 +188,16 @@ class ReflectionAgent:
         extractor = ConceptExtractor(self.db)
 
         def extract(knowledge_id: int, content: str) -> dict:
-            return extractor.extract_and_link(
-                text=content, knowledge_id=knowledge_id, deep=True
-            )
+            return extractor.extract_deep(content, strict=True)
+
+        def link(knowledge_id: int, result: dict) -> None:
+            extractor.link(result, knowledge_id=knowledge_id)
 
         try:
-            return q.process_pending(extract, limit=limit)
+            from config import get_queue_concurrency
+            return q.process_pending(
+                extract, limit=limit, linker=link, concurrency=get_queue_concurrency()
+            )
         except Exception as e:  # noqa: BLE001
             LOG(f"triple queue processing error: {e}")
             return {"processed": 0, "failed": 0, "skipped": 0, "error": str(e)}
@@ -359,7 +363,10 @@ class ReflectionAgent:
 
         q = DeepEnrichmentQueue(self.db)
         try:
-            return q.process_pending(deep_enrich, limit=limit)
+            from config import get_queue_concurrency
+            return q.process_pending(
+                deep_enrich, limit=limit, concurrency=get_queue_concurrency()
+            )
         except Exception as e:  # noqa: BLE001
             LOG(f"deep enrichment processing error: {e}")
             return {"processed": 0, "failed": 0, "skipped": 0, "error": str(e)}

@@ -1123,9 +1123,15 @@ def capture_observation_from(payload: JsonDict, src_dir: Path, memory_dir: Path)
         return False
     if str(src_dir) not in sys.path:
         sys.path.insert(0, str(src_dir))
+    from ambient.capture_policy import CapturePolicy
+    policy = CapturePolicy.load(os.environ, memory_dir)
+    tool_input = payload.get("tool_input")
+    decision = policy.decide(tool_name, tool_input if isinstance(tool_input, dict) else None, combined)
+    if not decision.capture:
+        return False
     from auto_extract_active import capture_tool_observation
-    capture_tool_observation(tool_name, combined, session_of(payload), project_of(payload),
-                             queue_dir=memory_dir / "extract-queue")
+    capture_tool_observation(tool_name, decision.output, session_of(payload), project_of(payload),
+                             queue_dir=memory_dir / "extract-queue", max_chars=policy.output_max)
     return True
 
 
@@ -1141,7 +1147,8 @@ DOCKER_AMBIENT_TIMEOUT_SEC = 3.0
 # Ambient settings forwarded into the container (src/ambient/settings.py SETTING_KEYS).
 AMBIENT_ENV_KEYS = ("TAM_ACTION_LOG", "TAM_ACTION_LOG_RETENTION_DAYS", "TAM_AMBIENT_RECALL",
                     "TAM_AMBIENT_TOKEN_BUDGET", "TAM_AMBIENT_LATENCY_MS", "TAM_RULE_REMINDERS",
-                    "TAM_RULE_COMPLIANCE", "TAM_TURN_AUTOSAVE", "TAM_CORRECTION_CAPTURE")
+                    "TAM_RULE_COMPLIANCE", "TAM_TURN_AUTOSAVE", "TAM_CORRECTION_CAPTURE",
+                    "TAM_CAPTURE_DENY_PATHS", "TAM_CAPTURE_DENY_PATHS_DEFAULTS")
 SRC_LOG_FORMAT = "[%(asctime)s] [tam-hook] %(name)s %(levelname)s %(message)s"
 SRC_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 

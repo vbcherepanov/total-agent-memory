@@ -33,6 +33,8 @@ LEARNING_SCHEMA = "tam_learning"
 COMPAT_SCHEMA = "tam_compat"
 EXTENSIONS_SCHEMA = "extensions"
 REQUIRED_EXTENSIONS = ("vector",)
+# Installed when the server allows it; without them the feature they serve is off (pg_trgm: substring search).
+OPTIONAL_EXTENSIONS = ("pg_trgm",)
 MIN_SERVER_VERSION_NUM = 170000
 
 STATEMENT_TIMEOUT_ENV = "TAM_TEAM_PG_STATEMENT_TIMEOUT_MS"

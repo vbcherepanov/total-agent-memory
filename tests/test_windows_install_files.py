@@ -94,7 +94,7 @@ def test_install_ps1_delegates_registration_to_the_module(install_text: str):
 def test_codex_env_overrides_are_passed_to_the_module(install_text: str):
     body = _function_body(install_text, "Register-Mcp")
     for flag in ("MEMORY_TRIPLE_TIMEOUT_SEC=120", "MEMORY_ENRICH_TIMEOUT_SEC=90", "MEMORY_REPR_TIMEOUT_SEC=120",
-                 "MEMORY_TRIPLE_MAX_PREDICT=512"):
+                 "MEMORY_TRIPLE_MAX_PREDICT=1024"):
         assert flag in body
     assert 'if ($Client -eq "claude-code") { $registerArgs += "--hooks" }' in body
 

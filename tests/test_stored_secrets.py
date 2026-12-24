@@ -108,7 +108,7 @@ def test_redact_cleans_rows_json_fts_and_logs_after_a_private_backup(old_install
     content, context, tags = db.execute("SELECT content, context, tags FROM knowledge WHERE project='p'").fetchone()
     assert content == "Stripe key is [REDACTED] for billing"
     assert "Hunter2Secret" not in context
-    assert json.loads(tags) == ["billing", "[REDACTED]"]
+    assert json.loads(tags) == ["billing", "token=[REDACTED]"]
     assert db.execute("SELECT count(*) FROM knowledge_fts WHERE knowledge_fts MATCH 'Hunter2Secret'").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM knowledge_fts WHERE knowledge_fts MATCH 'billing'").fetchone()[0] == 1
     assert db.execute("SELECT content FROM knowledge WHERE content LIKE 'Plain%'").fetchone()[0] == \
@@ -137,7 +137,7 @@ def test_invalid_utf8_cells_are_redacted_and_their_other_bytes_kept(old_install)
     db.text_factory = bytes
     stored, kind = db.execute("SELECT content, typeof(content) FROM knowledge WHERE project='legacy'").fetchone()
     assert kind == b"text"
-    assert stored == b"\xff\xfe legacy bytes; [REDACTED] tail \xc3"
+    assert stored == b"\xff\xfe legacy bytes; token=[REDACTED] tail \xc3"
 
 
 def test_cli_scans_by_default_and_redacts_only_with_apply(old_install, capsys):
@@ -183,5 +183,5 @@ def test_chroma_opens_and_serves_after_redaction(old_install):
     stored_secrets.redact(old_install)
     reopened = chromadb.PersistentClient(path=str(old_install / "chroma")).get_or_create_collection("knowledge")
     assert reopened.count() == 1
-    assert reopened.get(ids=["7"])["documents"] == ["deploy [REDACTED] rotated"]
+    assert reopened.get(ids=["7"])["documents"] == ["deploy token=[REDACTED] rotated"]
     assert reopened.query(query_embeddings=[[0.2] * 8], n_results=1)["ids"] == [["7"]]

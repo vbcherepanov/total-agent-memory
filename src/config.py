@@ -15,6 +15,7 @@ Env vars:
     MEMORY_ENRICH_TIMEOUT_SEC — deep enrichment timeout (default 45)
     MEMORY_REPR_TIMEOUT_SEC   — representations timeout (default 60)
     MEMORY_TRIPLE_MAX_PREDICT — triple extraction num_predict cap (default 2048)
+    MEMORY_QUEUE_CONCURRENCY  — LLM calls in flight while draining queues (default 1, max 32)
 
 Cloud provider knobs (used by src/llm_provider.py and src/embed_provider.py;
 wiring into call-sites happens in a separate wave — these just expose env):
@@ -145,6 +146,46 @@ def get_triple_max_predict() -> int:
     return _get_int_env("MEMORY_TRIPLE_MAX_PREDICT", 2048)
 
 
+DEFAULT_TRIPLE_MAX_CALLS = 24
+
+
+def get_triple_max_calls() -> int:
+    """LLM calls one record may use during deep extraction (MEMORY_TRIPLE_MAX_CALLS); at least 1."""
+    return max(1, _get_int_env("MEMORY_TRIPLE_MAX_CALLS", DEFAULT_TRIPLE_MAX_CALLS))
+
+
+DEFAULT_QUEUE_CONCURRENCY = 1
+MAX_QUEUE_CONCURRENCY = 32
+
+
+def get_queue_concurrency() -> int:
+    """LLM requests kept in flight while draining the triple and deep enrichment queues.
+
+    1 keeps the drain serial. Raise it (MEMORY_QUEUE_CONCURRENCY) only for a
+    provider that batches concurrent requests; SQLite writes stay on one thread.
+    """
+    requested = _get_int_env("MEMORY_QUEUE_CONCURRENCY", DEFAULT_QUEUE_CONCURRENCY)
+    return max(1, min(requested, MAX_QUEUE_CONCURRENCY))
+
+
+DEFAULT_UPDATE_REPO = "vbcherepanov/total-agent-memory"
+
+
+def get_update_check_enabled() -> bool:
+    """TAM_UPDATE_CHECK: ask GitHub/PyPI for the latest release at most once a day (default on)."""
+    return _get_bool_env("TAM_UPDATE_CHECK", True)
+
+
+def get_update_repo() -> str:
+    """UPDATE_GH_REPO: GitHub `owner/repo` whose releases are compared with the installed version."""
+    return os.environ.get("UPDATE_GH_REPO", "").strip() or DEFAULT_UPDATE_REPO
+
+
+def get_auto_update_enabled() -> bool:
+    """TAM_AUTO_UPDATE: let the scheduled check install patch and minor releases (default off)."""
+    return _get_bool_env("TAM_AUTO_UPDATE", False)
+
+
 # ──────────────────────────────────────────────
 # Decay half-lives per representation type
 # ──────────────────────────────────────────────
@@ -209,7 +250,10 @@ def get_edge_half_life_days() -> int:
 #   MEMORY_RECALL_EXCLUDED_TAGS=recovery,auto-extract,debug,test-data
 #   MEMORY_RECALL_EXCLUDE=0   # disable the filter entirely
 
-_RECALL_EXCLUDED_TAGS_DEFAULT = ("recovery", "auto-extract")
+# Tags of the automatic summaries (Stop hook, SessionEnd): memory_recall(include_auto=true)
+# lifts the exclusion of exactly these. Deliberate ``session-note`` rows carry none of them.
+AUTO_SUMMARY_TAGS = ("turn-autosave", "session-autosave", "context-recovery")
+_RECALL_EXCLUDED_TAGS_DEFAULT = ("recovery", "auto-extract", *AUTO_SUMMARY_TAGS)
 
 
 def get_recall_excluded_tags() -> tuple[str, ...]:
@@ -227,6 +271,12 @@ def get_recall_excluded_tags() -> tuple[str, ...]:
         return _RECALL_EXCLUDED_TAGS_DEFAULT
     parts = tuple(p.strip() for p in raw.split(",") if p.strip())
     return parts
+
+
+def without_auto_summary_tags(excluded: tuple[str, ...]) -> tuple[str, ...]:
+    """`excluded` minus the automatic-summary tags (a call that asked for them)."""
+    auto = {tag.lower() for tag in AUTO_SUMMARY_TAGS}
+    return tuple(tag for tag in excluded if tag.strip().lower() not in auto)
 
 
 def has_excluded_tag(rec_tags: object, excluded: tuple[str, ...]) -> bool:
@@ -1188,7 +1238,7 @@ def reset_mode_resolution() -> None:
 # off entirely: it is not executed, so it costs no time and adds no candidates.
 
 RECALL_TIERS: tuple[str, ...] = (
-    "fts", "semantic", "hyde", "multi_repr", "fuzzy", "graph", "episode", "atomic_facts",
+    "fts", "semantic", "hyde", "multi_repr", "fuzzy", "substring", "graph", "episode", "atomic_facts",
     "directives", "multi_query", "query_entity",
 )
 
@@ -1198,6 +1248,8 @@ DEFAULT_RECALL_TIER_WEIGHTS: dict[str, float] = {
     "hyde": 1.0,
     "multi_repr": 1.0,
     "fuzzy": 0.5,
+    # Part of a word or identifier (trigram index); below fuzzy: a hit is a substring, not a match.
+    "substring": 0.3,
     # Graph candidates are one hop from the seeds, never evidence on their own.
     "graph": 0.3,
     "episode": 0.9,
@@ -1504,6 +1556,26 @@ def get_db_startup_checkpoint_timeout_ms() -> int:
                            DEFAULT_DB_STARTUP_CHECKPOINT_TIMEOUT_MS, minimum=0, integer=True))
 
 
+# Records the orphan-backfill tool may queue per rolling 24 hours (0 = unlimited).
+DEFAULT_ORPHAN_BACKFILL_DAILY_CAP = 500
+
+
+def get_orphan_backfill_daily_cap() -> int:
+    """MEMORY_ORPHAN_BACKFILL_DAILY_CAP: enqueues per 24 h by the orphan-backfill tool; 0 = unlimited."""
+    return int(_env_number("MEMORY_ORPHAN_BACKFILL_DAILY_CAP", DEFAULT_ORPHAN_BACKFILL_DAILY_CAP,
+                           minimum=0, integer=True))
+
+
+def get_transitive_facts_enabled() -> bool:
+    """MEMORY_TRANSITIVE_FACTS: let consolidation write inferred "A rel C (transitive via B)" rows. Off by default."""
+    return _env_flag("MEMORY_TRANSITIVE_FACTS", False)
+
+
+def get_digest_resolve_contradictions() -> bool:
+    """MEMORY_DIGEST_RESOLVE_CONTRADICTIONS: let the digest supersede one record of each heuristic contradiction."""
+    return _env_flag("MEMORY_DIGEST_RESOLVE_CONTRADICTIONS", False)
+
+
 def _env_flag(name: str, default: bool) -> bool:
     raw = os.environ.get(name, "").strip().lower()
     if not raw:
@@ -1549,6 +1621,20 @@ def get_recall_singleflight_wait_seconds() -> float:
 # language over records in another): its matches then rest on function words.
 # 1.0 switches the damping off.
 DEFAULT_RECALL_FTS_CROSSLINGUAL_DAMP = 0.3
+
+
+# Substring tier (memory_core.substring_index): MEMORY_SUBSTRING_SEARCH switches it off;
+# a query contributes at most MEMORY_SUBSTRING_MAX_TERMS terms, all of which must occur in a record.
+DEFAULT_SUBSTRING_SEARCH = True
+DEFAULT_SUBSTRING_MAX_TERMS = 4
+
+
+def get_substring_search_enabled() -> bool:
+    return _env_flag("MEMORY_SUBSTRING_SEARCH", DEFAULT_SUBSTRING_SEARCH)
+
+
+def get_substring_max_terms() -> int:
+    return int(_env_number("MEMORY_SUBSTRING_MAX_TERMS", DEFAULT_SUBSTRING_MAX_TERMS, minimum=1, integer=True))
 
 
 def get_recall_fts_crosslingual_damp() -> float:
@@ -1634,3 +1720,22 @@ DEFAULT_RECALL_COMPOUND_SLOTS = True
 
 def get_recall_compound_slots() -> bool:
     return _env_flag("MEMORY_RECALL_COMPOUND_SLOTS", DEFAULT_RECALL_COMPOUND_SLOTS)
+
+
+# The cognitive block's "additional_solutions" (solutions found by concept, not by the
+# query's ranking) is off by default: it pulled in records of other topics.
+DEFAULT_RECALL_ADDITIONAL_SOLUTIONS = False
+
+
+def get_recall_additional_solutions() -> bool:
+    return _env_flag("MEMORY_RECALL_ADDITIONAL_SOLUTIONS", DEFAULT_RECALL_ADDITIONAL_SOLUTIONS)
+
+
+# The prompt hint hook's cold path offers a record only when at least this many of the
+# prompt's terms match (capped by the number of terms the prompt has).
+DEFAULT_HOOK_RECALL_MIN_TERMS = 3
+
+
+def get_hook_recall_min_terms() -> int:
+    return int(_env_number("TAM_HOOK_RECALL_MIN_TERMS", DEFAULT_HOOK_RECALL_MIN_TERMS,
+                                minimum=1, integer=True))

@@ -13,7 +13,7 @@ English | [简体中文](README.zh-CN.md)
 >
 > Website and documentation: **[totalmemory.dev](https://totalmemory.dev)** · [Quick start](https://totalmemory.dev/docs/quick-start) · [Claude Code guide](https://totalmemory.dev/docs/claude-code) · [Benchmarks](https://totalmemory.dev/benchmarks) · [Compare with other tools](https://totalmemory.dev/compare)
 
-[![Version](https://img.shields.io/badge/version-15.0.3-8ad.svg)](https://pypi.org/project/total-agent-memory/)
+[![Version](https://img.shields.io/badge/version-15.1.0-8ad.svg)](https://pypi.org/project/total-agent-memory/)
 [![PyPI](https://img.shields.io/badge/PyPI-total--agent--memory-3776AB.svg)](https://pypi.org/project/total-agent-memory/)
 [![npm](https://img.shields.io/badge/npm-total--agent--memory-cb3837.svg)](https://www.npmjs.com/package/total-agent-memory)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg)](https://github.com/vbcherepanov/total-agent-memory/pkgs/container/total-agent-memory)
@@ -65,7 +65,14 @@ server is the `[postgres]` extra.
 **Register it with your clients.** Run `tam setup` at a terminal. The wizard
 asks "Just me" or "Company server", detects Claude Code, Claude Desktop, Codex,
 Cursor, Windsurf, Gemini CLI, Cline and OpenCode, and registers the server with
-the ones you pick ([setup wizard](docs/SETUP_WIZARD.md)).
+the ones you pick ([setup wizard](docs/SETUP_WIZARD.md)). `tam setup --dry-run`
+shows what would be written without writing it, and `tam doctor` checks the
+result.
+
+**Let your agent install it.** Give a coding agent this one line: "Install
+total-agent-memory by following
+https://github.com/vbcherepanov/total-agent-memory/blob/main/INSTALL_FOR_AGENTS.md".
+The [runbook](INSTALL_FOR_AGENTS.md) previews every change before making it.
 
 **First start.** With no command, `tam` starts the MCP server on stdio, which
 is how MCP clients run it. `tam --help` lists the commands and `tam --version`
@@ -81,7 +88,7 @@ in the system temp directory, which macOS clears from time to time; set
 
 | Channel | Command |
 |---|---|
-| Docker (linux/amd64, linux/arm64) | `docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.0.3` — MCP over HTTP on `:3737/mcp`, dashboard on `:37737`; both need the token in `~/.tam/state/http-token` (`Authorization: Bearer`, dashboard: open `/login#token=...`, the token stays in the URL fragment and is exchanged for an opaque session cookie) |
+| Docker (linux/amd64, linux/arm64) | `docker run -p 127.0.0.1:3737:3737 -p 127.0.0.1:37737:37737 -v ~/.tam:/data ghcr.io/vbcherepanov/total-agent-memory:15.1.0` — MCP over HTTP on `:3737/mcp`, dashboard on `:37737`; both need the token in `~/.tam/state/http-token` (`Authorization: Bearer`, dashboard: open `/login#token=...`, the token stays in the URL fragment and is exchanged for an opaque session cookie) |
 | npx connector | `npx -y total-agent-memory connect claude-code` (or `codex`, `cursor`, `cline`, `continue`, `aider`, `windsurf`, `gemini-cli`, `opencode`) |
 | Claude Code plugin (server, skill and capture hooks) | `/plugin marketplace add vbcherepanov/total-agent-memory`<br>`/plugin install total-agent-memory@vbcherepanov` |
 | Plugin for Claude Code and Cowork, from the [plugin repository](https://github.com/vbcherepanov/total-agent-memory-plugin) (server and skill, no hooks; needs [uv](https://docs.astral.sh/uv/)) | `/plugin marketplace add vbcherepanov/total-agent-memory-plugin`<br>`/plugin install total-agent-memory@vbcherepanov` |
@@ -240,11 +247,9 @@ Everything else, grouped by reader, is in the
 
 ## Citation
 
-A paper describing TAM is under review at the Journal of Open Source Software
-([paper/paper.md](paper/paper.md)). Until it is published, please cite the
-software and the preprint:
+To cite TAM, cite the software and the preprint:
 
-> Cherepanov, V. total-agent-memory (version 15.0.3) [software].
+> Cherepanov, V. total-agent-memory (version 15.1.0) [software].
 > https://github.com/vbcherepanov/total-agent-memory
 >
 > Preprint: [doi:10.5281/zenodo.23011523](https://doi.org/10.5281/zenodo.23011523)
@@ -257,7 +262,16 @@ Issues, pull requests and benchmark reproductions are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the rules for a
 pull request and the commit convention. Report security issues privately as
 described in [SECURITY.md](SECURITY.md).
-Donations to support development: [PayPal](https://PayPal.Me/vbcherepanov).
+
+## Support the project
+
+TAM is written and maintained by one independent developer, with no company or
+grant behind it. If it saves you time, you can support the work:
+
+- [GitHub Sponsors](https://github.com/sponsors/vbcherepanov): monthly or one-time.
+- [PayPal](https://PayPal.Me/vbcherepanov): one-time.
+
+A star, a bug report or a benchmark reproduction helps as well.
 
 ## License
 

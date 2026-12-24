@@ -1464,6 +1464,11 @@
           "description": "Filter by git branch (also includes branch-agnostic records)",
           "type": "string"
         },
+        "cognitive": {
+          "default": true,
+          "description": "Set false to skip the cognitive block (activated concepts, rules, past failures, skills); callers that read only `results` save its cost.",
+          "type": "boolean"
+        },
         "context_max_chars": {
           "default": 24000,
           "description": "Context character budget; evidence mode uses the same value as a stricter UTF-8 byte budget.",
@@ -1587,6 +1592,11 @@
           },
           "title": "IncidentFilter",
           "type": "object"
+        },
+        "include_auto": {
+          "default": false,
+          "description": "Also search the automatic summaries (tags turn-autosave, session-autosave, context-recovery), which are left out by default because they outrank deliberate records. memory_search_by_tag and memory_timeline always reach them.",
+          "type": "boolean"
         },
         "intent": {
           "description": "Filter by classified intent (question|procedural|fact|decision|problem|solution|incident|plan)",

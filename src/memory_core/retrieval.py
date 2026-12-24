@@ -94,6 +94,7 @@ class SearchScope:
     spaces: str | list[str] | None = None
     as_of: datetime | str | None = None
     incident: IncidentFilter | None = None
+    excluded_tags: tuple[str, ...] = ()
 
     def sql(self) -> tuple[list[str], list[str]]:
         predicates = ["k.status='active'"]
@@ -126,6 +127,11 @@ class SearchScope:
             incident_predicates, incident_params = self.incident.sql()
             predicates.extend(incident_predicates)
             params.extend(incident_params)
+        if self.excluded_tags:
+            from memory_core.tag_exclusion import excluded_tags_predicate
+            tag_predicate, tag_params = excluded_tags_predicate(self.excluded_tags)
+            predicates.append(tag_predicate)
+            params.extend(tag_params)
         return predicates, params
 
     def allows(self, record: Mapping[str, object], db: sqlite3.Connection) -> bool:
@@ -145,6 +151,10 @@ class SearchScope:
             return False
         if self.branch and record.get("branch", "") not in ("", self.branch):
             return False
+        if self.excluded_tags:
+            from config import has_excluded_tag
+            if has_excluded_tag(record.get("tags", ""), self.excluded_tags):
+                return False
         if self.spaces:
             spaces = [self.spaces] if isinstance(self.spaces, str) else self.spaces
             spaces = {space.strip().lower() for space in spaces}

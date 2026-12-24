@@ -122,7 +122,7 @@ def test_different_weights_do_not_share_a_cached_answer(store):
     assert full_ids
 
     none = recall.search("billing database", project="p", limit=5,
-                         tier_weights={"fts": 0, "fuzzy": 0, "semantic": 0, "graph": 0,
+                         tier_weights={"fts": 0, "fuzzy": 0, "substring": 0, "semantic": 0, "graph": 0,
                                        "episode": 0, "atomic_facts": 0, "multi_repr": 0, "hyde": 0})
     none_ids = [hit["id"] for group in none["results"].values() for hit in group]
     assert none_ids == []

@@ -19,6 +19,8 @@ MIN_TEXT_CHARS = 12
 # Epoch values above this are milliseconds, not seconds (year 5138 in seconds).
 EPOCH_MILLISECONDS_THRESHOLD = 1e11
 MILLISECONDS_PER_SECOND = 1000.0
+# Warnings kept in a summary; the counters stay exact beyond this.
+MAX_WARNINGS = 50
 # Tags are normalised to this many characters at most.
 MAX_TAG_CHARS = 64
 _TAG_INVALID = re.compile(r"[^\w\-./:]+", re.UNICODE)
@@ -40,6 +42,8 @@ class ImportRecord:
     source_format: str = "auto"
     knowledge_type: str = "fact"
     preserved_identity: str | None = None
+    # Project named by the source itself (a session's working directory, a record field); None = the run's project.
+    project: str | None = None
 
 
 @dataclass(slots=True)
@@ -63,7 +67,16 @@ class ImportStats:
     split_parts: int = 0
     first_timestamp: str | None = None
     last_timestamp: str | None = None
+    bad_rows: int = 0
+    ignored_values: int = 0
+    ignored_columns: list[str] = field(default_factory=list)
+    preview_id: str | None = None
     warnings: list[str] = field(default_factory=list)
+
+    def warn(self, message: str) -> None:
+        """Keep the first ``MAX_WARNINGS`` messages; later ones are only counted by their own counters."""
+        if len(self.warnings) < MAX_WARNINGS:
+            self.warnings.append(message)
 
     def observe_time(self, moment: datetime | None) -> None:
         if moment is None:
@@ -83,6 +96,8 @@ class ImportStats:
             "skipped_short": self.skipped_short, "skipped_files": self.skipped_files,
             "redacted": self.redacted, "split_parts": self.split_parts,
             "first_timestamp": self.first_timestamp, "last_timestamp": self.last_timestamp,
+            "bad_rows": self.bad_rows, "ignored_values": self.ignored_values,
+            "ignored_columns": list(self.ignored_columns), "preview_id": self.preview_id,
             "warnings": list(self.warnings),
         }
 

@@ -46,7 +46,7 @@ FTS_SHADOW_SUFFIXES = ("_data", "_idx", "_content", "_docsize", "_config")
 # SQLite-only bookkeeping, skipped when the PostgreSQL schema has no counterpart: the L2 embedding
 # cache (disabled on PostgreSQL workers, plan 1.6) and the SQLite migration ledgers of memory.db and
 # learning.db (PostgreSQL schemas keep their own ledgers).
-SQLITE_ONLY_TABLES = frozenset({"embedding_cache", "migrations", "schema_migrations"})
+SQLITE_ONLY_TABLES = frozenset({"embedding_cache", "knowledge_trigram_state", "migrations", "schema_migrations"})
 # PostgreSQL-only columns filled from a SQLite column: (table, column) -> float32 BLOB source column.
 VECTOR_COLUMNS: Mapping[tuple[str, str], str] = {("embeddings", "embedding"): "float32_vector"}
 # Orphan rows (a declared SQLite foreign key without its parent) go to this workspace table instead of

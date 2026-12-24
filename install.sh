@@ -372,7 +372,7 @@ REGISTER_ARGS=(--client "$IDE" --memory-dir "$MEMORY_DIR" --command "$PY_PATH" -
 if [ "$IDE" = "codex" ]; then
     REGISTER_ARGS+=(--env "CLAUDE_MEMORY_DIR=$MEMORY_DIR" --env MEMORY_MODE=fast
                     --env MEMORY_TRIPLE_TIMEOUT_SEC=120 --env MEMORY_ENRICH_TIMEOUT_SEC=90
-                    --env MEMORY_REPR_TIMEOUT_SEC=120 --env MEMORY_TRIPLE_MAX_PREDICT=512)
+                    --env MEMORY_REPR_TIMEOUT_SEC=120 --env MEMORY_TRIPLE_MAX_PREDICT=1024)
 fi
 if [ "$IDE" = "claude-code" ]; then
     REGISTER_ARGS+=(--hooks)

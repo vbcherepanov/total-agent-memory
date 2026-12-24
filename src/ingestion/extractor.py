@@ -23,10 +23,83 @@ from datetime import datetime, timezone
 from typing import Any
 
 import config
-from config import get_triple_max_predict, get_triple_timeout_sec
+from config import get_triple_max_calls, get_triple_max_predict, get_triple_timeout_sec
+from llm_provider import ProviderUnavailable
+from secret_redaction import redact_secrets
 
 OLLAMA_URL = "http://localhost:11434"
 LOG = lambda msg: sys.stderr.write(f"[memory-extractor] {msg}\n")
+
+# Input is split into chunks of at most this many chars (paragraph/sentence cuts).
+EXTRACT_CHUNK_CHARS = 3000
+# Upper bound on chunks per record; the rest of a huge text is ignored.
+EXTRACT_MAX_CHUNKS = 12
+# A cut-off answer is retried on halves only while the piece is longer than this.
+EXTRACT_MIN_SPLIT_CHARS = 400
+# How many times a piece may be halved after its answer was cut off.
+EXTRACT_MAX_SPLIT_DEPTH = 3
+# Evidence kept from an unparseable answer (chars from its end).
+EXTRACT_TAIL_CHARS = 120
+# HTTP statuses of a server that rejects the schema request but would answer plain.
+_SCHEMA_REJECTED_STATUSES = frozenset({400, 404, 405, 415, 422, 501})
+# One provider call may be retried once without the schema, so it can take this many timeouts.
+EXTRACT_ATTEMPTS_PER_CALL = 2
+
+
+class _CallBudget:
+    """LLM calls and wall-clock time one record may use; keeps a record far below the queue's reclaim window."""
+
+    def __init__(self, max_calls: int, seconds: float) -> None:
+        self.calls_left = max_calls
+        self.deadline = time.monotonic() + seconds
+        self.exhausted = False
+
+    def take(self) -> bool:
+        if self.calls_left <= 0 or time.monotonic() >= self.deadline:
+            self.exhausted = True
+            return False
+        self.calls_left -= 1
+        return True
+
+
+def record_budget_seconds() -> float:
+    """Wall-clock budget of one record: every allowed call at the full timeout."""
+    return get_triple_max_calls() * get_triple_timeout_sec()
+
+
+def worst_case_record_seconds() -> float:
+    """Longest a record can run: the budget, plus the one call in flight when it runs out."""
+    return record_budget_seconds() + EXTRACT_ATTEMPTS_PER_CALL * get_triple_timeout_sec()
+
+
+_EXTRACT_LIST_KEYS = (
+    "concepts", "capabilities", "composable_with", "entities", "relations", "key_patterns",
+)
+
+
+def _object_schema(**properties: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+_STR = {"type": "string"}
+_STR_LIST = {"type": "array", "items": _STR}
+
+# Result shape for schema-constrained decoding. Every property is required and
+# every object closed, which is what OpenAI strict mode demands.
+EXTRACTION_SCHEMA: dict = _object_schema(
+    concepts={"type": "array", "items": _object_schema(
+        name=_STR, category=_STR, strength={"type": "number"})},
+    capabilities=_STR_LIST,
+    composable_with=_STR_LIST,
+    entities={"type": "array", "items": _object_schema(name=_STR, type=_STR)},
+    relations={"type": "array", "items": _object_schema(source=_STR, target=_STR, type=_STR)},
+    key_patterns=_STR_LIST,
+)
 
 # Module-level provider cache keyed by phase. Rebuilt on env change only via
 # manual MCP restart (matches current Ollama-probe caching semantics).
@@ -54,6 +127,143 @@ def _now() -> str:
 def _new_id() -> str:
     """Generate a new UUID hex string."""
     return uuid.uuid4().hex
+
+
+def _empty_extraction() -> dict[str, Any]:
+    return {key: [] for key in _EXTRACT_LIST_KEYS}
+
+
+def _split_at(text: str, limit: int) -> int:
+    """Index at which to cut `text` so the head is <= limit, preferring paragraph then sentence ends."""
+    window = text[:limit]
+    floor = limit // 2
+    for marker in ("\n\n", "\n", ". ", "? ", "! "):
+        idx = window.rfind(marker)
+        if idx >= floor:
+            return idx + len(marker)
+    idx = window.rfind(" ")
+    return idx + 1 if idx >= floor else limit
+
+
+def split_for_extraction(text: str, chunk_chars: int = EXTRACT_CHUNK_CHARS,
+                         max_chunks: int = EXTRACT_MAX_CHUNKS) -> list[str]:
+    """Cut `text` into chunks of at most `chunk_chars`, on paragraph/sentence boundaries."""
+    chunks: list[str] = []
+    rest = text.strip()
+    while rest and len(chunks) < max_chunks:
+        if len(rest) <= chunk_chars:
+            chunks.append(rest)
+            break
+        cut = _split_at(rest, chunk_chars)
+        chunks.append(rest[:cut].strip())
+        rest = rest[cut:].strip()
+    if rest and len(chunks) >= max_chunks:
+        LOG(f"Deep extraction: text exceeds {max_chunks} chunks, ignoring the last {len(rest)} chars")
+    return [c for c in chunks if c]
+
+
+def _split_in_half(text: str) -> tuple[str, str]:
+    cut = _split_at(text, len(text) // 2 + 1)
+    return text[:cut].strip(), text[cut:].strip()
+
+
+def _looks_cut_off(raw: str) -> bool:
+    """True when an unparseable answer stops mid-way instead of ending with a brace or fence."""
+    tail = raw.strip()
+    return bool(tail) and not tail.endswith(("}", "```"))
+
+
+def _parse_failure_message(raw: str, cut_off: bool) -> str:
+    clean, _ = redact_secrets(raw)
+    tail = " ".join(clean.split())[-EXTRACT_TAIL_CHARS:]
+    return (
+        "could not parse JSON from LLM response "
+        f"(truncated={cut_off}, chars={len(raw)}, tail={tail!r})"
+    )
+
+
+def _name_key(item: Any) -> str:
+    return str(item.get("name", "")).lower().strip() if isinstance(item, dict) else ""
+
+
+def _normalise_extraction(parsed: dict) -> dict[str, Any]:
+    """Keep the six list keys, lowercase concept names, default strength/category/type."""
+    result: dict[str, Any] = {}
+    for key in _EXTRACT_LIST_KEYS:
+        val = parsed.get(key, [])
+        result[key] = val if isinstance(val, list) else []
+
+    for concept in result["concepts"]:
+        if isinstance(concept, dict) and "name" in concept:
+            concept["name"] = str(concept["name"]).lower().strip()
+            concept.setdefault("strength", 0.8)
+            concept.setdefault("category", "domain")
+
+    valid_entity_types = {"person", "project", "company", "technology"}
+    for entity in result["entities"]:
+        if isinstance(entity, dict) and entity.get("type") not in valid_entity_types:
+            entity["type"] = "technology"
+    return result
+
+
+def _strength(item: dict) -> float:
+    try:
+        return float(item.get("strength", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _merge_into(target: dict[str, Any], part: dict[str, Any]) -> None:
+    """Fold one piece's result into `target`: dedupe by name, keep max strength, union the rest."""
+    by_name = {_name_key(c): c for c in target["concepts"] if _name_key(c)}
+    for concept in part["concepts"]:
+        key = _name_key(concept)
+        if not key:
+            continue
+        known = by_name.get(key)
+        if known is None:
+            by_name[key] = concept
+            target["concepts"].append(concept)
+        elif _strength(concept) > _strength(known):
+            known["strength"] = concept["strength"]
+
+    known_entities = {_name_key(e) for e in target["entities"]}
+    for entity in part["entities"]:
+        key = _name_key(entity)
+        if key and key not in known_entities:
+            known_entities.add(key)
+            target["entities"].append(entity)
+
+    known_relations = {_relation_key(r) for r in target["relations"]}
+    for relation in part["relations"]:
+        key = _relation_key(relation)
+        if key and key not in known_relations:
+            known_relations.add(key)
+            target["relations"].append(relation)
+
+    for key in ("capabilities", "composable_with", "key_patterns"):
+        seen = {str(v).lower().strip() for v in target[key]}
+        for value in part[key]:
+            norm = str(value).lower().strip()
+            if norm and norm not in seen:
+                seen.add(norm)
+                target[key].append(value)
+
+
+def _relation_key(relation: Any) -> tuple[str, str, str] | None:
+    if not isinstance(relation, dict):
+        return None
+    return tuple(str(relation.get(k, "")).lower().strip() for k in ("source", "target", "type"))  # type: ignore[return-value]
+
+
+def _schema_rejected(exc: Exception) -> bool:
+    """True when a provider says it cannot do schema-constrained output (so a plain call may work)."""
+    if isinstance(exc, NotImplementedError):
+        return True
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _SCHEMA_REJECTED_STATUSES
+    text = str(exc).lower()
+    return "not supported" in text or "unsupported" in text
 
 
 _shared_extractors: dict[int, "ConceptExtractor"] = {}
@@ -116,6 +326,8 @@ Content:
         self.db = db
         self._node_names_cache: dict[str, dict] | None = None
         self._cache_timestamp: float = 0
+        # Providers that refused a schema request; they get plain calls from then on.
+        self._schema_refused: set[str] = set()
 
     def extract_fast(self, text: str) -> dict:
         """Fast local extraction by matching against existing graph nodes.
@@ -158,14 +370,19 @@ Content:
 
         return {"concepts": concepts, "entities": entities}
 
-    def extract_deep(self, text: str) -> dict:
-        """Deep extraction via Ollama. Creates new graph nodes if needed.
+    def extract_deep(self, text: str, strict: bool = False) -> dict:
+        """Deep extraction via the LLM. Pure: reads and writes no graph rows.
 
         ~2-5 seconds depending on text length and model speed.
 
         Returns full extraction result with concepts, capabilities,
         composable_with, entities, relations, key_patterns.
-        Returns empty structure on Ollama failure.
+        Returns empty structure on LLM failure, unless `strict`: then an
+        unreachable provider raises ProviderUnavailable and an unparseable
+        answer raises ValueError, so a durable queue can retry the item
+        instead of recording an empty extraction as done.
+
+        Safe to call from several threads at once; `link` is not.
         """
         empty: dict[str, Any] = {
             "concepts": [],
@@ -182,54 +399,73 @@ Content:
         # Skip silently if no LLM is configured (no errors, no logs)
         try:
             from config import has_llm
-            if not has_llm("triple"):
-                return empty
+            llm_ready = has_llm("triple")
         except Exception:
-            pass
-
-        # Truncate very long text to avoid overwhelming the model
-        max_chars = 6000
-        truncated = text[:max_chars] if len(text) > max_chars else text
-
-        prompt = self.EXTRACTION_PROMPT.format(content=truncated)
-        raw_response = self._ollama_generate(prompt)
-        if raw_response is None:
-            LOG("Deep extraction failed: no response from Ollama")
+            llm_ready = True
+        if not llm_ready:
+            if strict:
+                raise ProviderUnavailable("LLM unavailable")
             return empty
 
-        # Parse JSON from response — handle markdown fences and stray text
-        parsed = self._parse_json_response(raw_response)
-        if parsed is None:
-            LOG(f"Deep extraction failed: could not parse JSON from response")
-            return empty
+        result = _empty_extraction()
+        budget = _CallBudget(get_triple_max_calls(), record_budget_seconds())
+        for chunk in split_for_extraction(text):
+            if budget.exhausted:
+                break
+            try:
+                parts = self._extract_piece(chunk, 0, strict, budget)
+            except ProviderUnavailable:
+                if strict:
+                    raise
+                break
+            for part in parts:
+                _merge_into(result, part)
 
-        # Validate and normalize structure
-        result: dict[str, Any] = {}
-        for key in ("concepts", "capabilities", "composable_with", "entities", "relations", "key_patterns"):
-            val = parsed.get(key, [])
-            result[key] = val if isinstance(val, list) else []
-
-        # Normalize concept names to lowercase
-        for concept in result["concepts"]:
-            if isinstance(concept, dict) and "name" in concept:
-                concept["name"] = str(concept["name"]).lower().strip()
-                if "strength" not in concept:
-                    concept["strength"] = 0.8
-                if "category" not in concept:
-                    concept["category"] = "domain"
-
-        # Normalize entity types
-        valid_entity_types = {"person", "project", "company", "technology"}
-        for entity in result["entities"]:
-            if isinstance(entity, dict):
-                if entity.get("type") not in valid_entity_types:
-                    entity["type"] = "technology"
+        if budget.exhausted:
+            kept = sum(len(result[key]) for key in _EXTRACT_LIST_KEYS)
+            if kept == 0 and strict:
+                raise ValueError(
+                    f"deep extraction used its budget of {get_triple_max_calls()} LLM calls "
+                    "without extracting anything: budget_exhausted=True")
+            LOG(f"Deep extraction: budget exhausted, keeping the partial result ({kept} items)")
+            result["partial"] = True
+            result["budget_exhausted"] = True
 
         LOG(
             f"Deep extraction: {len(result['concepts'])} concepts, "
             f"{len(result['entities'])} entities, {len(result['relations'])} relations"
         )
         return result
+
+    def _extract_piece(self, piece: str, depth: int, strict: bool,
+                       budget: _CallBudget | None = None) -> list[dict]:
+        """Extract one piece of text; halves it and retries when the answer was cut off.
+
+        Returns what was extracted so far once `budget` runs out.
+        """
+        if budget is not None and not budget.take():
+            return []
+        prompt = self.EXTRACTION_PROMPT.format(content=piece)
+        raw_response = self._ollama_generate(prompt)
+        if raw_response is None:
+            LOG("Deep extraction failed: no response from LLM")
+            raise ProviderUnavailable("no response from LLM")
+
+        parsed = self._parse_json_response(raw_response)
+        if isinstance(parsed, dict) and any(key in parsed for key in _EXTRACT_LIST_KEYS):
+            return [_normalise_extraction(parsed)]
+
+        cut_off = _looks_cut_off(raw_response)
+        if cut_off and depth < EXTRACT_MAX_SPLIT_DEPTH and len(piece) > EXTRACT_MIN_SPLIT_CHARS:
+            first, second = _split_in_half(piece)
+            LOG(f"Deep extraction: answer cut off, retrying {len(piece)} chars as two halves")
+            return (self._extract_piece(first, depth + 1, strict, budget)
+                    + self._extract_piece(second, depth + 1, strict, budget))
+
+        LOG("Deep extraction failed: could not parse JSON from response")
+        if strict:
+            raise ValueError(_parse_failure_message(raw_response, cut_off))
+        return []
 
     def extract_and_link(
         self,
@@ -250,7 +486,14 @@ Content:
             result = self.extract_deep(text)
         else:
             result = self.extract_fast(text)
+        return self.link(result, knowledge_id=knowledge_id)
 
+    def link(self, result: dict, knowledge_id: int | None = None) -> dict:
+        """Persist an extraction result: graph nodes, knowledge links, relation edges.
+
+        Writes through this extractor's SQLite connection, so it must run on
+        the thread that owns it.
+        """
         # Ensure all concepts exist as graph nodes
         concept_node_ids: list[tuple[str, float]] = []
         for concept in result.get("concepts", []):
@@ -456,13 +699,7 @@ Content:
                 return None
             model = config.get_phase_model("triple")
             try:
-                return provider.complete(
-                    prompt,
-                    model=model,
-                    max_tokens=get_triple_max_predict(),
-                    temperature=0.1,
-                    timeout=get_triple_timeout_sec(),
-                )
+                return self._complete_with_schema(provider, prompt, model)
             except urllib.error.URLError as exc:
                 LOG(f"LLM request failed: {exc}")
                 return None
@@ -471,35 +708,63 @@ Content:
                 return None
 
         # Legacy Ollama path — preserves behavior on backward-compat default.
-        payload = json.dumps(
-            {
-                "model": self.OLLAMA_MODEL,
-                "prompt": prompt,
-                "stream": False,
-                "options": {
-                    "temperature": 0.1,
-                    "num_predict": get_triple_max_predict(),
-                },
-            }
-        ).encode("utf-8")
-
-        req = urllib.request.Request(
-            f"{OLLAMA_URL}/api/generate",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-
         try:
-            with urllib.request.urlopen(req, timeout=get_triple_timeout_sec()) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return data.get("response", "")
+            try:
+                return self._ollama_post(prompt, EXTRACTION_SCHEMA)
+            except urllib.error.HTTPError as exc:
+                if not _schema_rejected(exc):
+                    raise
+                LOG(f"Ollama rejected the schema (HTTP {exc.code}); retrying as plain text")
+                return self._ollama_post(prompt, None)
         except urllib.error.URLError as exc:
             LOG(f"Ollama request failed: {exc}")
             return None
         except (json.JSONDecodeError, OSError) as exc:
             LOG(f"Ollama response error: {exc}")
             return None
+
+    def _ollama_post(self, prompt: str, schema: dict | None) -> str:
+        """One /api/generate call; `schema` constrains decoding via the `format` field."""
+        body: dict[str, Any] = {
+            "model": self.OLLAMA_MODEL,
+            "prompt": prompt,
+            "stream": False,
+            "options": {
+                "temperature": 0.1,
+                "num_predict": get_triple_max_predict(),
+            },
+        }
+        if schema is not None:
+            body["format"] = schema
+        req = urllib.request.Request(
+            f"{OLLAMA_URL}/api/generate",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=get_triple_timeout_sec()) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data.get("response", "")
+
+    def _complete_with_schema(self, provider: Any, prompt: str, model: str | None) -> str:
+        """Schema-constrained completion; plain `complete` when the provider cannot do it."""
+        kwargs = {
+            "model": model,
+            "max_tokens": get_triple_max_predict(),
+            "temperature": 0.1,
+            "timeout": get_triple_timeout_sec(),
+        }
+        key = f"{getattr(provider, 'name', type(provider).__name__)}:{model}"
+        structured = getattr(provider, "complete_structured", None)
+        if structured is not None and key not in self._schema_refused:
+            try:
+                return structured(prompt, EXTRACTION_SCHEMA, **kwargs)
+            except Exception as exc:  # noqa: BLE001 — only a schema refusal falls through
+                if not _schema_rejected(exc):
+                    raise
+                LOG(f"LLM provider refused the schema ({exc}); using plain completion")
+                self._schema_refused.add(key)
+        return provider.complete(prompt, **kwargs)
 
     def _parse_json_response(self, text: str) -> dict | None:
         """Extract and parse JSON from LLM response, handling markdown fences."""

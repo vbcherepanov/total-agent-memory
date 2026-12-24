@@ -77,6 +77,10 @@ RECALL_SPECS: tuple[SettingSpec, ...] = (
     SettingSpec(key="MEMORY_FLAG_INSTRUCTIONS", group="recall", label="Flag records that address the agent",
                 kind="choice", choices=("true", "false"),
                 help='Marks records like "ignore previous instructions" as untrusted_instructions. Default true.'),
+    SettingSpec(key="MEMORY_RECALL_ADDITIONAL_SOLUTIONS", group="recall", label="Additional solutions in search answers",
+                kind="choice", choices=("true", "false"),
+                help="Adds solutions of the project that share a concept with the query, ordered by confidence. "
+                     "Default false."),
     SettingSpec(key="MEMORY_CRITICAL_DAILY_BUDGET", group="recall", label="Critical saves per project per day",
                 kind="integer",
                 help="Further importance=critical saves are stored as high, with a note to the caller. "
@@ -148,6 +152,12 @@ LOCAL_SPECS: tuple[SettingSpec, ...] = (
                 choices=("true", "false"),
                 help="Hooks log each tool call (name, short redacted summary, exit status) for the turn check "
                      "and summaries. Default true."),
+    SettingSpec(key=ambient.DENY_PATHS_DEFAULTS_ENV, group="agent", label="Never capture sensitive files",
+                kind="choice", choices=("true", "false"),
+                help="Hooks keep only the path, never the content, of .env, *.pem, id_rsa*, credentials.json and "
+                     "similar files. Default true."),
+    SettingSpec(key=ambient.DENY_PATHS_ENV, group="agent", label="Extra paths never captured", kind="text",
+                help="Comma separated globs, for example */secrets/*,*.vault, treated like the built-in names."),
     SettingSpec(key=ambient.ACTION_LOG_RETENTION_ENV, group="storage", label="Keep the agent action log, days",
                 kind="integer",
                 help=f"Older rows are removed as new ones arrive and by memory_forget. "

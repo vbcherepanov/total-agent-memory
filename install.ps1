@@ -250,7 +250,7 @@ function Register-Mcp {
                       "--command", $VenvPython, "--arg", $SrvPath, "--env", "CLAUDE_MEMORY_DIR=$MemoryDir")
     if ($Client -eq "codex") {
         $registerArgs += @("--env", "MEMORY_TRIPLE_TIMEOUT_SEC=120", "--env", "MEMORY_ENRICH_TIMEOUT_SEC=90",
-                           "--env", "MEMORY_REPR_TIMEOUT_SEC=120", "--env", "MEMORY_TRIPLE_MAX_PREDICT=512")
+                           "--env", "MEMORY_REPR_TIMEOUT_SEC=120", "--env", "MEMORY_TRIPLE_MAX_PREDICT=1024")
     }
     if ($Client -eq "claude-code") { $registerArgs += "--hooks" } else { $registerArgs += "--no-hooks" }
     if ($env:INSTALL_OVERWRITE_HOOKS -eq "1") { $registerArgs += "--overwrite-hooks" }
@@ -332,7 +332,7 @@ function Install-BackgroundTasks {
     Register-BackgroundTask -Name $TaskOrphanBackfill `
         -Description "total-agent-memory orphan-edge backfill (4x daily)" `
         -ScriptPath $orphanScript `
-        -ScriptArgs @("--min-mentions=1", "--limit=500", "--trigger-now") `
+        -ScriptArgs @("--min-mentions=3", "--limit=500", "--trigger-now") `
         -Trigger $tOrphan
 
     # Check-updates: weekly Monday 09:00

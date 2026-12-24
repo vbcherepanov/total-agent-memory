@@ -34,6 +34,10 @@ LEDGER_TABLE = "pg_migrations"
 # +0..+2 are the server, provisioning and workspace leases; +3 is workspace migrations.
 LOCK_NAMESPACE_WORKSPACE_MIGRATIONS = 0x54414D00 + 3
 LOCK_NAMESPACE_VECTOR_INDEXES = 0x54414D00 + 4
+LOCK_NAMESPACE_TRIGRAM_INDEXES = 0x54414D00 + 5
+# pg_trgm GIN indexes behind substring search: (index name, knowledge column).
+TRIGRAM_INDEXES = (("idx_knowledge_content_trgm", "content"), ("idx_knowledge_context_trgm", "context"),
+                   ("idx_knowledge_tags_trgm", "tags"))
 LOCK_DIGEST_BYTES = 4
 # Attribute of tam_db.pg_connection.PgConnection exposing its psycopg connection.
 NATIVE_ATTRIBUTE = "raw"
@@ -243,6 +247,49 @@ def ensure_hnsw_index(connection: Any, dimension: int) -> None:
     LOGGER.info(json.dumps({"event": "workspace_hnsw_index_ready", "schema": schema, "dimension": size}))
 
 
+def ensure_trigram_indexes(connection: Any) -> int:
+    """Build the pg_trgm GIN indexes on `knowledge` without blocking writers; returns how many it built.
+
+    The migration runner applies each migration inside one transaction, where CREATE INDEX
+    CONCURRENTLY is not allowed and a plain CREATE INDEX blocks writes for the whole build, so
+    workspace migration 0024 only installs the extension and this runs afterwards on an idle
+    autocommit connection (what a PgConnection is). Idempotent: an interrupted build leaves an
+    invalid index, which is dropped and built again. Returns 0 when pg_trgm is not installed or
+    another session is already building.
+    """
+    from psycopg import sql
+    from psycopg.pq import TransactionStatus
+
+    native = native_connection(connection)
+    schema = current_workspace_schema(native)
+    if not native.autocommit or native.info.transaction_status is not TransactionStatus.IDLE:
+        raise WorkspaceSchemaError('Concurrent trigram provisioning requires an idle autocommit connection')
+    if native.execute("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'").fetchone() is None:
+        return 0
+    key = (LOCK_NAMESPACE_TRIGRAM_INDEXES, lock_object(schema))
+    if not native.execute('SELECT pg_try_advisory_lock(%s,%s)', key).fetchone()[0]:
+        return 0
+    built = 0
+    try:
+        native.execute("SET statement_timeout = 0")
+        for name, column in TRIGRAM_INDEXES:
+            row = native.execute(
+                "SELECT x.indisvalid FROM pg_class c JOIN pg_index x ON x.indexrelid = c.oid "
+                "WHERE c.relnamespace = %s::regnamespace AND c.relname = %s", (schema, name)).fetchone()
+            if row is not None and row[0]:
+                continue
+            if row is not None:
+                native.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {}").format(sql.Identifier(schema, name)))
+            native.execute(sql.SQL("CREATE INDEX CONCURRENTLY {name} ON {table} USING gin ({column} gin_trgm_ops)")
+                           .format(name=sql.Identifier(name), table=sql.Identifier(schema, "knowledge"),
+                                   column=sql.Identifier(column)))
+            built += 1
+    finally:
+        native.execute('SELECT pg_advisory_unlock(%s,%s)', key)
+    LOGGER.info(json.dumps({"event": "workspace_trigram_indexes_ready", "schema": schema, "built": built}))
+    return built
+
+
 def _hnsw_index_state(connection: Any, dimension: int) -> str:
     native = native_connection(connection)
     schema = current_workspace_schema(native)
@@ -270,5 +317,5 @@ def hnsw_index_ready(connection: Any, dimension: int) -> bool:
 __all__ = [
     "LEDGER_TABLE", "LOCK_NAMESPACE_WORKSPACE_MIGRATIONS", "NATIVE_ATTRIBUTE", "WORKSPACE_MIGRATIONS_DIR",
     "Migration", "WorkspaceSchemaError", "current_workspace_schema", "ensure", "ensure_hnsw_index",
-    "hnsw_index_name", "lock_object", "native_connection", "sync_identity_sequences", "workspace_migrations",
+    "hnsw_index_name", "ensure_trigram_indexes", "lock_object", "native_connection", "sync_identity_sequences", "workspace_migrations",
 ]

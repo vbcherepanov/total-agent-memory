@@ -1,12 +1,15 @@
 # Importing history and moving the store
 
-## `tam import`: chat exports, mem0 and Markdown notes
+## `tam import`: chat exports, agent sessions, mem0, Markdown notes and record files
 
 ```bash
 tam import chatgpt  ~/Downloads/chatgpt-export/conversations.json --project personal
 tam import claude   ~/Downloads/claude-export/conversations.json  --project personal --include-assistant
 tam import mem0     mem0-memories.json                            --project assistant
 tam import markdown ~/Notes                                       --project notes --dry-run
+tam import claude-code ~/.claude/projects/my-app                  --dry-run --json
+tam import codex    ~/.codex/sessions                             --include-assistant
+tam import jsonl    team-decisions.jsonl
 ```
 
 | Kind | Input | One record per |
@@ -15,16 +18,21 @@ tam import markdown ~/Notes                                       --project note
 | `claude` | `conversations.json` from claude.ai → Settings → Privacy → Export data | message in `chat_messages` |
 | `mem0` | JSON of `Memory.get_all()` / `MemoryClient.get_all()`: `{"results": [...]}` (or `"memories"`), or a bare list | memory (`memory` field) |
 | `markdown` | a directory (or one `.md` file) | note, or heading section (`#`–`###`) when the note body is over 4,000 characters |
+| `claude-code` | a Claude Code session file (`<session>.jsonl`) or a directory tree of them, such as `~/.claude/projects/<project>` | message you typed |
+| `codex` | a Codex CLI rollout file or a directory tree (`~/.codex/sessions`, files named `rollout-*.jsonl`) | message you typed |
+| `json`, `jsonl`, `csv` | a JSON array (or `{"records": [...]}`), JSON lines, or a CSV file with a header row | record |
 
 Options:
 
-- `--project P`: project to store into (default `general`).
-- `--dry-run`: parse and count without writing anything. It still reads the import ledger, so it reports what an import would skip.
-- `--include-assistant`: chat exports import user turns only by default. This flag adds the assistant replies. System, tool and hidden messages are never imported.
+- `--project P`: project to store into. Without it, session transcripts use the folder the session ran in (the last component of its working directory) and record files use their `project` field; anything without one goes to `general`. Given explicitly, it overrides all of those.
+- `--dry-run`: parse and count without writing anything. It still reads the import ledger, so it reports what an import would skip, and prints a `preview_id`.
+- `--expect-preview ID`: on the real run, refuse to import (exit code 3, nothing written, the store is not even opened) unless the records to store hash to `ID`. The id covers the project, type, tags, original time and the redacted text of every record that passes the filters, in order, so it changes when the source file changes, when `--project` or `--include-assistant` change, and not when only a credential's value changes. Typical use: `tam import claude-code DIR --dry-run --json`, read the `preview_id`, then `tam import claude-code DIR --expect-preview <id>`. With `--expect-preview` the whole record set is read into memory first.
+- `--json`: print the summary as one compact line.
+- `--include-assistant`: chat exports and agent sessions import user turns only by default. This flag adds the assistant's text. System, tool and hidden messages are never imported.
 - `--memory-dir D`: store location (default `TAM_MEMORY_DIR` or `~/.tam`).
 - `--quiet`: no progress lines on stderr.
 
-The summary is printed as JSON on stdout: `units_seen`, `imported`, `deduplicated` (an equal record was already stored), `already_imported` (found in the import ledger), `skipped_role`, `skipped_empty`, `skipped_short` (turns under 12 characters, such as "ok" or "thanks"), `skipped_files`, `redacted`, `split_parts`, and the time range found.
+The summary is printed as JSON on stdout: `units_seen`, `imported`, `deduplicated` (an equal record was already stored), `already_imported` (found in the import ledger), `skipped_role`, `skipped_empty`, `skipped_short` (turns under 12 characters, such as "ok" or "thanks"), `skipped_files`, `redacted`, `split_parts`, the time range found, `preview_id`, and for record files `bad_rows`, `ignored_columns` and `ignored_values`. `warnings` holds the first 50 messages.
 
 How records are stored:
 
@@ -33,6 +41,16 @@ How records are stored:
 - **Idempotent.** The `import_ledger` table (migration 042) keeps a SHA-256 of kind, project, exact text and original time for every stored unit. Running the same import again skips them. An edited note is new text, so it is stored again and the old version stays.
 - **Large inputs.** Exports are parsed as a stream, one conversation at a time, so a multi-gigabyte `conversations.json` is not loaded whole. Messages over 6,000 characters are split on paragraph boundaries into `(part N/M)` records. Markdown files over 5 MB, hidden directories (`.obsidian`, `.git`, `.trash`) and symlinks are skipped.
 - **Strict format checks.** Feeding a claude.ai file to the `chatgpt` importer, or a mem0 file without `memory` fields, stops with a message saying what was expected (exit code 2). Platform exports built from a custom `create_memory_export` schema have a user-defined shape: convert them to the `get_all()` list first.
+
+### Agent sessions
+
+`claude-code` and `codex` import only what a person typed. They skip tool calls and tool results, reasoning, system and developer messages, text the client injects into a message (system reminders, slash-command wrappers, IDE and environment blocks, AGENTS.md text), interrupt markers, compact summaries and sub-agent (sidechain) traffic. With `--include-assistant` the assistant's text blocks are added, still without tool calls. Everything goes through credential redaction like any other import, and re-running an import is a no-op through the ledger.
+
+Claude Code removes old session files after its configured retention period, so importing is time-limited: run it before the files are gone. Fields read: for Claude Code `type`, `isMeta`, `isSidechain`, `isCompactSummary`, `timestamp`, `cwd`, `uuid`, `sessionId` and `message`; for Codex `session_meta` (`payload.id`, `payload.cwd`) and `response_item` messages (`payload.role`, `payload.content`), plus the older bare `message` lines.
+
+### Record files
+
+`json`, `jsonl` and `csv` read one record per element, line or row. Columns: `content` (required), `type` (`decision`, `fact` by default, `solution`, `lesson`, `convention`, `incident`), `project`, `tags` (a list, or a comma or semicolon separated string) and `created_at` (ISO-8601 or epoch). Other columns are ignored and counted. A bad record (not an object, no `content`, unknown type, unparseable `created_at`, invalid JSON) is listed in `warnings` with its line number (record number in a JSON array) and skipped; the import goes on. A CSV file without a `content` column is refused.
 
 `scripts/cm-import` is the old author-specific importer. It reads fixed paths and writes the database directly. Use `tam import markdown` instead.
 

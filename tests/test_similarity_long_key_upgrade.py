@@ -79,7 +79,6 @@ def test_postgres_upgrade_keeps_0017_checksum_and_adds_long_key_indexes(pg_datab
     provisioner = PgWorkspaceProvisioner(pg_database.url, instance, b"s" * 32)
     migrations = pg_schema.workspace_migrations()
     new = next(m for m in migrations if m.path.name == "0022_similarity_long_keys.sql")
-    assert max(m.version for m in migrations) == new.version
     with monkeypatch.context() as patch:
         patch.setattr(pg_schema, "workspace_migrations",
                       lambda _directory=None: tuple(m for m in migrations if m.version < new.version))

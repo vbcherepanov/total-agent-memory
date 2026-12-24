@@ -146,8 +146,8 @@ def test_consolidate_project_with_empty_db_returns_clean_stats(db):
     assert stats.transitive_facts_added == 0
     assert stats.episodes_materialized == 0
     assert stats.duplicates_merged == 0
-    # All five phases ran (none were paused) → all five recorded.
-    assert "transitive" in stats.phases
+    # The transitive phase is off by default (MEMORY_TRANSITIVE_FACTS), the others ran.
+    assert "transitive" not in stats.phases
     assert "decay" in stats.phases
     assert stats.paused is False
 

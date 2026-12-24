@@ -30,6 +30,9 @@ if _src not in sys.path:
 
 LOG = lambda msg: sys.stderr.write(f"[memory-cognitive] {msg}\n")
 
+# Project whose records are visible from every project.
+GENERAL_PROJECT = "general"
+
 # Token estimation: ~4 chars per token
 CHARS_PER_TOKEN = 4
 
@@ -199,11 +202,15 @@ class CognitiveEngine:
 
         return result
 
-    def on_query(self, query: str, project: str | None = None, *, scope: SearchScope | None = None) -> dict:
+    def on_query(self, query: str, project: str | None = None, *, scope: SearchScope | None = None,
+                 include_solutions: bool = True) -> dict:
         """
         Called on every user message. Returns relevant context
         by activating concepts in the knowledge graph and finding
         related knowledge, rules, failures, and skills.
+
+        `include_solutions=False` skips the solutions lookup (``available_solutions`` stays
+        empty); the other parts of the context are unaffected.
         """
         result: dict = {
             "activated_concepts": [],
@@ -252,12 +259,13 @@ class CognitiveEngine:
             LOG(f"on_query past_failures error: {e}")
 
         # Find available solutions
-        try:
-            result["available_solutions"] = self._find_solutions(
-                concepts, project, activated, scope=scope
-            )
-        except Exception as e:
-            LOG(f"on_query available_solutions error: {e}")
+        if include_solutions:
+            try:
+                result["available_solutions"] = self._find_solutions(
+                    concepts, project, activated, scope=scope
+                )
+            except Exception as e:
+                LOG(f"on_query available_solutions error: {e}")
 
         # Find applicable skills
         try:
@@ -783,30 +791,35 @@ class CognitiveEngine:
             return solutions
         scope = replace(scope, kind="solution")
 
-        # From knowledge table
-        rows = self._solutions_matching(concepts[:5], project, scope=scope)
+        # Solutions of the query's project and of "general" only, never another project's.
+        scopes = ([replace(scope, project=name) for name in dict.fromkeys((scope.project, GENERAL_PROJECT))]
+                  if scope.project else [scope])
 
-        solutions.extend(dict(r) for r in rows)
+        # From knowledge table
+        for project_scope in scopes:
+            rows = self._solutions_matching(concepts[:5], project_scope.project, scope=project_scope)
+            solutions.extend(dict(r) for r in rows)
 
         # From activation-linked knowledge
         if activated and self.activation:
-            try:
-                memory_scores = self.activation.get_activated_memories(
-                    activated, top_k=10, scope=scope
-                )
-                if memory_scores:
-                    existing_ids = {s["id"] for s in solutions}
-                    kid_list = [
-                        kid for kid, _ in memory_scores if kid not in existing_ids
-                    ]
-                    if kid_list:
-                        records = fetch_active_records(self.db, kid_list, scope=scope)
-                        solutions.extend(
-                            {key: records[kid][key] for key in ("id", "content", "project", "tags", "confidence")}
-                            for kid in kid_list if kid in records)
-            except Exception:
-                logging.getLogger(__name__).exception('Activated solution lookup failed',
-                                                      extra={'project': project})
+            for project_scope in scopes:
+                try:
+                    memory_scores = self.activation.get_activated_memories(
+                        activated, top_k=10, scope=project_scope
+                    )
+                    if memory_scores:
+                        existing_ids = {s["id"] for s in solutions}
+                        kid_list = [
+                            kid for kid, _ in memory_scores if kid not in existing_ids
+                        ]
+                        if kid_list:
+                            records = fetch_active_records(self.db, kid_list, scope=project_scope)
+                            solutions.extend(
+                                {key: records[kid][key] for key in ("id", "content", "project", "tags", "confidence")}
+                                for kid in kid_list if kid in records)
+                except Exception:
+                    logging.getLogger(__name__).exception('Activated solution lookup failed',
+                                                          extra={'project': project})
 
         return solutions[:10]
 

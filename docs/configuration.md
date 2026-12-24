@@ -72,6 +72,14 @@ skipped for queries written mostly outside the Latin script.
 | `TAM_DAEMON_START_TIMEOUT_SEC` | `30` | How long `tam proxy` and `tam daemon start` wait for the daemon's health check. |
 | `TAM_DAEMON_STOP_TIMEOUT_SEC` | `20` | Graceful-stop window before the daemon is signalled. |
 
+### Update checks
+
+| Variable | Default | What it does |
+|---|---|---|
+| `TAM_UPDATE_CHECK` | `true` | The scheduled check asks GitHub (PyPI as fallback) for the latest release, at most once a day. `0`/`false` stops it entirely: the scheduled job makes no request. `tam update` and `tam doctor --check-updates` are explicit and still work. |
+| `UPDATE_GH_REPO` | `vbcherepanov/total-agent-memory` | `owner/repo` whose GitHub releases are compared with the installed version (for a fork). |
+| `TAM_AUTO_UPDATE` | `false` | Opt in to installing patch and minor releases from the scheduled check. A new major version is only announced. See [upgrading.md](upgrading.md#checking-for-and-installing-updates). |
+
 ## Retrieval
 
 ### Embedding models
@@ -101,11 +109,16 @@ skipped for queries written mostly outside the Latin script.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `MEMORY_RECALL_TIER_WEIGHTS` | `fts=1,semantic=1.2,hyde=1,multi_repr=1,fuzzy=0.5,graph=0.3,episode=0.9,atomic_facts=1,directives=1,multi_query=0,query_entity=0` | Weights of the recall tiers in the rank fusion; name only the tiers to change. `0` switches a tier off. `memory_explain_search` shows the weights in use; `benchmarks/tier_ablation.py` measures them. `query_entity` (records linked to graph entities named in the query) is off by default because it did not help on the held-out sets ([details](benchmarks/pmb-adoption-recall/RESULTS.md#5-query_entity-tier)). |
+| `MEMORY_RECALL_TIER_WEIGHTS` | `fts=1,semantic=1.2,hyde=1,multi_repr=1,fuzzy=0.5,substring=0.3,graph=0.3,episode=0.9,atomic_facts=1,directives=1,multi_query=0,query_entity=0` | Weights of the recall tiers in the rank fusion; name only the tiers to change. `0` switches a tier off. `memory_explain_search` shows the weights in use; `benchmarks/tier_ablation.py` measures them. `query_entity` (records linked to graph entities named in the query) is off by default because it did not help on the held-out sets ([details](benchmarks/pmb-adoption-recall/RESULTS.md#5-query_entity-tier)). |
+| `MEMORY_SUBSTRING_SEARCH` | `on` | The `substring` recall tier: finds part of a word, identifier, path or error code (`set_wired` in `set_wired_limit`, `сохран` in `сохранить`) through a trigram index (built in the background after an upgrade; `memory_stats.substring_search` shows `complete`). It runs only when the query holds an identifier-like token or the word tiers returned fewer records than `limit`. `off` skips the tier; its weight is set with `MEMORY_RECALL_TIER_WEIGHTS` (`substring=0.3`, `0` also switches it off). |
+| `MEMORY_SUBSTRING_MAX_TERMS` | `4` | Terms of a query the substring tier uses (every one must occur in a record); further terms are ignored. |
 | `MEMORY_GRAPH_HUB_DEGREE` | `200` | A graph node linked to more records than this is ignored by the graph tier. |
 | `MEMORY_RECALL_USER_TURN_BOOST` | `1.3` | For advice-shaped queries ("recommend", "how should I", "посоветуй"), the fused score of the user's own turns is multiplied by this. `1.0` switches it off. |
 | `MEMORY_RECALL_INTENT_BOOSTS` | `decision=1.3,lesson=1.3,howto=1.3` | A question about a decision, a lesson or rule, or a fix multiplies the fused score of `decision`, `lesson` plus `convention`, or `solution` records by this factor. Name only the intents to change; `1.0` switches one off. |
 | `MEMORY_RECALL_COMPOUND_SLOTS` | `on` | A compound query ("X; Y", "X, and what ...") is split, each part is searched on its own, and each part's best record is guaranteed a place in the top results ([details](benchmarks/pmb-adoption-recall/RESULTS.md#4-compound-queries-guaranteed-slots)). |
+| `MEMORY_RECALL_ADDITIONAL_SOLUTIONS` | `off` | `memory_recall` adds `cognitive.additional_solutions`: solutions of the query's project and `general` that share a concept with the query, ordered by confidence, not by relevance. Off by default, the lookup is then not run; the other `cognitive` parts (rules, concepts, failures, skills) are unaffected. |
+| `MEMORY_RECALL_EXCLUDED_TAGS` | `recovery,auto-extract,turn-autosave,session-autosave,context-recovery` | Records with one of these tags (whole-tag match) are left out of `memory_recall`. The exclusion is applied while candidates are chosen, so excluded rows do not take slots from wanted ones. Automatic summaries (`turn-autosave`, `session-autosave`, `context-recovery`) come back with `include_auto=true`; `memory_search_by_tag` and `memory_timeline` never filter. A list replaces the default. |
+| `MEMORY_RECALL_EXCLUDE` | `1` | `0` switches the tag exclusion off entirely. |
 | `MEMORY_RECALL_FTS_CROSSLINGUAL_DAMP` | `0.3` | When none of the query's content words occurs in the full-text vocabulary (a question in one language over records in another), the full-text weight is multiplied by this. `1.0` switches it off. |
 | `MEMORY_RECALL_SINGLEFLIGHT` | `on` | Concurrent recalls with the same project, normalised query, limit and options share one execution. `off` runs each call on its own. |
 | `MEMORY_RECALL_SINGLEFLIGHT_WAIT_SECONDS` | `30` | How long a waiter waits for the shared execution before running its own search. |
@@ -141,6 +154,13 @@ These settings affect `memory_answer`, the only tool that needs a reasoning LLM.
 | `MEMORY_PREDICATE_VOCAB_EXTRA` | unset | Further vocabulary files merged into the first, separated by the OS path separator. |
 | `MEMORY_CONSOLIDATION_BUDGET_SEC` | `120` | Wall clock the hourly reflection job spends consolidating idle projects (episodes, duplicate merging, decay). `0` switches the sweep off. |
 | `MEMORY_CONSOLIDATION_MAX_PROJECTS` | `3` | Idle projects consolidated per reflection run, oldest first. |
+| `MEMORY_TRANSITIVE_FACTS` | `off` | Lets consolidation write inferred two-hop facts (`A uses C (transitive via B)`) as memory rows. Off by default: inferred relations belong to the knowledge graph, and as memory rows they filled the store (19 322 of 31 068 active rows on one install, almost none ever returned by a search). When on, a fact is written once per project and edge pair (a row in any status, including superseded, merged or archived, counts as written), and both endpoints must be linked to an active record of the project. Existing rows are never removed by this setting. |
+| `MEMORY_DIGEST_RESOLVE_CONTRADICTIONS` | `off` | The full digest finds pairs of records with overlapping concepts and dissimilar text. By default it only reports them (`contradictions_found` and the `contradictions` pairs in the digest result). Set to `on` to also mark the older record of each pair `superseded`; the heuristic uses no model, so it can retire valid records. |
+| `MEMORY_ORPHAN_BACKFILL_DAILY_CAP` | `500` | Records the orphan-backfill job may queue for triple extraction per rolling 24 hours. `0` = unlimited. |
+
+### Orphan backfill
+
+The scheduled orphan-backfill job (`src/tools/backfill_orphan_edges.py`, four runs a day) finds graph nodes with no edge and queues the records that mention them for triple extraction. It remembers each queued record in `orphan_backfill_attempts` (record, hash of its text, triple model). A record is skipped while its text and the configured triple model (`MEMORY_TRIPLE_PROVIDER` / `MEMORY_TRIPLE_MODEL`) are unchanged, so a second run in a row queues nothing; an edited record or a new model makes it eligible again. Nodes whose records were all attempted do not use up `--limit`. `--min-mentions` defaults to `3`. `--dry-run` reports the records it would queue, those skipped as already attempted and those held back by the daily cap, and writes nothing. Unknown options end the run with exit code 2. Deleting a record deletes its attempts.
 
 ## Tool catalogue and telemetry
 
@@ -161,12 +181,21 @@ dashboard (`<memory dir>/settings.json`).
 | `TAM_AMBIENT_RECALL` | `true` | UserPromptSubmit adds the rules matching the prompt and a short background block (warm through the [shared daemon](shared-daemon.md), full-text only without it) as `additionalContext`. Nothing already injected in the session is repeated. |
 | `TAM_AMBIENT_TOKEN_BUDGET` | `400` | Upper bound per prompt, in tokens (`50` to `5000`). Rules take at most half. |
 | `TAM_AMBIENT_LATENCY_MS` | `1500` | Time limit of the prompt recall (`100` to `4000`). The prompt is never blocked or failed. |
+| `TAM_HOOK_RECALL_MIN_TERMS` | `3` | Full-text fallback of the prompt hint (no daemon): a record is offered only when at least this many of the prompt's terms occur in it (capped by the number of terms the prompt has; Russian word forms match by stem). Records tagged like the recall exclusions, and `transitive` or `auto` records, are never offered. The score floors `TAM_HOOK_RECALL_MIN_SCORE` and `TAM_HOOK_RECALL_CROSS_PROJECT_MIN_SCORE` still apply. |
 | `TAM_RULE_REMINDERS` | `true` | PreToolUse (Bash, Edit, Write, MultiEdit, NotebookEdit): a rule whose text matches the command or the edited path, first of all a prohibition the action seems to break, is shown to the agent. The same rule at most once per 15 minutes per session. Never a permission decision. |
 | `TAM_RULE_COMPLIANCE` | `true` | Stop: the turn's logged actions are checked against the rules shown to the session. A broken prohibition is reported to the user and counted in the rule's heuristic `auto_success_count` / `auto_fail_count` only; explicit ratings and auto-suspension never see them. |
 | `TAM_TURN_AUTOSAVE` | `true` | Stop (and Codex notify): a turn that edited files or ran commands is saved as a short `fact` (`source='auto'`, tags `auto-saved`, `turn-autosave`). `tam forget-auto` deletes these. |
 | `TAM_CORRECTION_CAPTURE` | `true` | UserPromptSubmit: a prompt that corrects the agent ("I already told you", "я же говорил") becomes a draft insight (`category='user_correction'`) that becomes promotable to a rule only after real upvotes. Regex only. |
 | `TAM_ACTION_LOG` | `true` | PostToolUse and PostToolUseFailure log each tool call in `agent_actions`: tool, a short secret-redacted summary, exit status. Read-only lookups (Read, Glob, Grep, LS, Todo*) are not logged. |
 | `TAM_ACTION_LOG_RETENTION_DAYS` | `30` | Older rows are deleted on every write and by `memory_forget`; the log is also capped at 100,000 rows. |
+| `TAM_CAPTURE_DENY_PATHS_DEFAULTS` | `1` | Hooks never keep the content of a sensitive file: `.env`, `.env.*` (not `.env.example`), `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `credentials.json`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `*.pfx`, `*.p12`, and everything inside `.ssh/`, `.aws/`, `.gnupg/`, `.azure/`, `.config/gcloud/` plus `.kube/config` and `.docker/config.json`. A shell glob that could expand to such a name (`.env*`, `id_*`) counts too. Names are matched case-insensitively against the path arguments of a tool call (`file_path`, `path`, ...) and the path-like words of a shell command (`cat config/.env.production`). The observation and the action log keep the tool name and the path; the output, the new text and the command line are replaced by a fixed marker. `0` turns the built-in list off. |
+| `TAM_CAPTURE_DENY_PATHS` | empty | Extra path globs, comma separated (`*/secrets/*,*.vault`), matched like the built-in names. |
+| `TAM_CAPTURE_DENY` | empty | Tool names that are never captured (`*` globs; an MCP tool `mcp__server__name` matches on the full and on the bare name). Deny wins over allow. TAM's own tools (`mcp__memory__*`, `mcp__plugin_total-agent-memory_memory__*`) are always denied, so recalled memory is not captured again as an observation. |
+| `TAM_CAPTURE_ALLOW` | empty | When set, only these tool names are captured. Empty means every tool not denied. |
+| `TAM_CAPTURE_OUTPUT_MAX` | `10000` | Characters of tool output kept per observation (at least `100`); the rest is replaced by `... [truncated]`. Output is secret-redacted before it is cut. |
+
+The capture policy applies to the opt-in observation queue (`MEMORY_POST_TOOL_CAPTURE=1`); the
+sensitive-path rule also applies to the action log. These are environment variables read by the hooks.
 
 `tam forget-auto [--project P] [--include-actions] [--dry-run] [--json]` removes the
 auto-saved records (with their vectors, full-text rows and raw-log copies) and, with
@@ -196,6 +225,8 @@ representations and deep enrichment (entities, intent, topics).
 | `MEMORY_LLM_TIMEOUT_SEC` | `60` | Fallback timeout of LLM requests. |
 | `MEMORY_TRIPLE_TIMEOUT_SEC` / `MEMORY_ENRICH_TIMEOUT_SEC` / `MEMORY_REPR_TIMEOUT_SEC` | `30` / `45` / `60` | Timeouts of triple extraction, deep enrichment and representation generation. Setting `MEMORY_LLM_TIMEOUT_SEC` makes it the default for all three. |
 | `MEMORY_TRIPLE_MAX_PREDICT` | `2048` | `num_predict` cap for triple extraction. |
+| `MEMORY_TRIPLE_MAX_CALLS` | `24` | LLM calls one record may use in deep extraction (also bounds its run time to this many `MEMORY_TRIPLE_TIMEOUT_SEC`). When it runs out the extraction so far is kept and logged as partial; with nothing extracted the row fails with `budget_exhausted=True`. Keep calls x timeout well under the 30 minute reclaim window. |
+| `MEMORY_QUEUE_CONCURRENCY` | `1` | LLM requests kept in flight while the reflection drain works through the triple-extraction and deep-enrichment queues (`1`-`32`). Raise it only for a provider that serves concurrent requests; results are still written to SQLite on one thread. |
 | `MEMORY_LLM_FALLBACK_PROVIDERS` | unset | Comma-separated providers tried, in order, when the configured one does not answer its probe (`ollama`, `openai`, `openai-compatible`, `anthropic`). Applies to every LLM phase. |
 | `MEMORY_LLM_FALLBACK_MAX_CALLS` | `500` | How many times per process a phase may resolve to a fallback before it stays on the configured provider. |
 

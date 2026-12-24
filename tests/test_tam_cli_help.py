@@ -57,7 +57,38 @@ def test_every_subcommand_in_the_help_is_dispatched(tmp_path):
 def test_an_unknown_argument_is_reported_and_the_server_still_starts(tmp_path):
     frames = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}]
-    completed, _ = run_tam(tmp_path, ["doctor"], "".join(json.dumps(frame) + "\n" for frame in frames))
-    assert "ignoring unknown argument(s): doctor" in completed.stderr
+    completed, _ = run_tam(tmp_path, ["frobnicate"], "".join(json.dumps(frame) + "\n" for frame in frames))
+    assert "ignoring unknown argument(s): frobnicate" in completed.stderr
     replies = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
     assert any(reply.get("id") == 1 and "result" in reply for reply in replies), completed.stderr[-2000:]
+
+
+@pytest.mark.parametrize("command", ["doctor", "queue", "update"])
+def test_maintenance_commands_are_listed_and_answer_help_without_a_store(tmp_path, command):
+    from total_agent_memory import server
+
+    assert command in server.SUBCOMMANDS
+    assert any(line.split()[:1] == [command] for line in server.USAGE.splitlines())
+    completed, home = run_tam(tmp_path, [command, "--help"])
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith(f"usage: tam {command}")
+    assert not (home / ".tam").exists()
+
+
+def test_uninstall_is_listed_and_answers_help_without_a_store(tmp_path):
+    from total_agent_memory import server
+
+    assert "uninstall" in server.SUBCOMMANDS
+    assert any(line.split()[:1] == ["uninstall"] for line in server.USAGE.splitlines())
+    completed, home = run_tam(tmp_path, ["uninstall", "--help"])
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith("usage: tam uninstall") and "--delete-data" in completed.stdout
+    assert not (home / ".tam").exists()
+
+
+def test_uninstall_dry_run_in_a_fake_home_prints_json_and_creates_nothing(tmp_path):
+    completed, home = run_tam(tmp_path, ["uninstall", "--dry-run", "--json"])
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["dry_run"] is True and str(home / ".tam") not in completed.stdout
+    assert list(home.iterdir()) == []

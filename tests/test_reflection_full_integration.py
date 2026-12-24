@@ -82,16 +82,22 @@ def test_run_full_drains_triple_queue_and_runs_fact_merger(refl_db, monkeypatch)
     q.enqueue(kid1)
     q.enqueue(kid2)
 
-    # Stub ConceptExtractor.extract_and_link so it doesn't hit Ollama
+    # The drain extracts purely (strict) and links on the caller thread; stub both seams.
     import ingestion.extractor as extractor_mod
 
     calls: list[int] = []
+    strict_flags: list[bool] = []
 
-    def fake_extract_and_link(self, text, knowledge_id=None, deep=False):
-        calls.append(knowledge_id)
+    def fake_extract_deep(self, text, strict=False):
+        strict_flags.append(strict)
         return {"relations": [], "entities": [], "concepts": []}
 
-    monkeypatch.setattr(extractor_mod.ConceptExtractor, "extract_and_link", fake_extract_and_link)
+    def fake_link(self, result, knowledge_id=None):
+        calls.append(knowledge_id)
+        return result
+
+    monkeypatch.setattr(extractor_mod.ConceptExtractor, "extract_deep", fake_extract_deep)
+    monkeypatch.setattr(extractor_mod.ConceptExtractor, "link", fake_link)
 
     agent = ReflectionAgent(refl_db)
 
@@ -102,6 +108,7 @@ def test_run_full_drains_triple_queue_and_runs_fact_merger(refl_db, monkeypatch)
     # Triple extraction processed both queue items
     assert report["triple_extraction"]["processed"] == 2
     assert set(calls) == {kid1, kid2}
+    assert strict_flags == [True, True]
 
     # Fact merge phase ran (no embeddings → skipped gracefully)
     assert "fact_merge" in report
@@ -121,10 +128,10 @@ def test_run_full_survives_triple_extraction_error(refl_db, monkeypatch):
 
     import ingestion.extractor as extractor_mod
 
-    def broken(self, text, knowledge_id=None, deep=False):
-        raise RuntimeError("ollama down")
+    def broken(self, text, strict=False):
+        raise RuntimeError("model returned garbage")
 
-    monkeypatch.setattr(extractor_mod.ConceptExtractor, "extract_and_link", broken)
+    monkeypatch.setattr(extractor_mod.ConceptExtractor, "extract_deep", broken)
 
     agent = ReflectionAgent(refl_db)
     report = asyncio.run(agent.run_full())

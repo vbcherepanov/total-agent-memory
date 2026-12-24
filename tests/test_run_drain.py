@@ -71,10 +71,15 @@ def test_run_drain_only_runs_phases_3_5_6(drain_db, monkeypatch):
     import ingestion.extractor as extractor_mod
     import deep_enricher, representations
 
-    monkeypatch.setattr(
-        extractor_mod.ConceptExtractor, "extract_and_link",
-        lambda self, text, knowledge_id=None, deep=False: {"relations": []},
-    )
+    # The drain extracts purely (strict) and links on the caller thread.
+    extract_calls = []
+
+    def fake_extract_deep(self, text, strict=False):
+        extract_calls.append(strict)
+        return {"concepts": [{"name": "drain-concept", "category": "domain", "strength": 0.9}],
+                "entities": [], "relations": []}
+
+    monkeypatch.setattr(extractor_mod.ConceptExtractor, "extract_deep", fake_extract_deep)
     monkeypatch.setattr(deep_enricher, "_llm_complete", lambda *a, **kw: "")
     monkeypatch.setattr(representations, "_llm_complete", lambda *a, **kw: "")
 
@@ -94,6 +99,11 @@ def test_run_drain_only_runs_phases_3_5_6(drain_db, monkeypatch):
     assert "digest" not in report
     assert "synthesis" not in report
     assert report["triple_extraction"]["processed"] == 1
+    assert extract_calls == [True]
+    linked = drain_db.execute(
+        "SELECT COUNT(*) FROM knowledge_nodes WHERE knowledge_id = ?", (kid,)
+    ).fetchone()[0]
+    assert linked == 1
     assert report["deep_enrichment"]["processed"] == 1
     assert report["representations"]["processed"] == 1
     assert digest_calls == []

@@ -408,6 +408,9 @@
   "{count}× avg -{percent}%": "{count}× promedio -{percent}%",
   "{pending} pending, {done} done": "Pendientes: {pending}, completados: {done}",
   "{count} failed": "Fallos: {count}",
+  "{count} failed: {reruns} re-runs, {nodata} without data": "{count} fallidos: {reruns} repeticiones, {nodata} sin datos",
+  "Retry failed": "Reintentar los fallidos",
+  "Could not re-queue: {error}": "No se pudo reencolar: {error}",
   "{count} active knowledge": "{count} registros de conocimiento activos",
   "Representations: {percent}%": "Cobertura de representaciones: {percent}%",
   "Enrichment: {percent}%": "Cobertura de enriquecimiento: {percent}%",
@@ -478,5 +481,11 @@
   "timeout": "Tiempo de espera agotado",
   "loop_detected": "Bucle detectado",
   "wrong_assumption": "Suposición incorrecta",
-  "missing_context": "Falta de contexto"
+  "missing_context": "Falta de contexto",
+  "Additional solutions in search answers": "Soluciones adicionales en las respuestas de búsqueda",
+  "Adds solutions of the project that share a concept with the query, ordered by confidence. Default false.": "Añade soluciones del proyecto que comparten un concepto con la consulta, ordenadas por confianza. Por defecto: false.",
+  "Never capture sensitive files": "No capturar nunca archivos sensibles",
+  "Hooks keep only the path, never the content, of .env, *.pem, id_rsa*, credentials.json and similar files. Default true.": "Los hooks conservan solo la ruta, nunca el contenido, de .env, *.pem, id_rsa*, credentials.json y archivos similares. Por defecto: true.",
+  "Extra paths never captured": "Rutas adicionales que nunca se capturan",
+  "Comma separated globs, for example */secrets/*,*.vault, treated like the built-in names.": "Patrones glob separados por comas, por ejemplo */secrets/*,*.vault, tratados igual que los nombres integrados."
 }

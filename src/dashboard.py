@@ -63,7 +63,8 @@ MISDIRECTED_STATUS = 421
 # same-origin Origin header, so another site or a plain form post cannot change settings.
 CSRF_TOKEN = secrets.token_urlsafe(32)
 CSRF_HEADER = "X-TAM-CSRF"
-POST_ROUTES = ("/api/settings", "/api/privacy/redact")
+QUEUE_RETRY_ROUTE = "/api/v6/queues/retry"
+POST_ROUTES = ("/api/settings", "/api/privacy/redact", QUEUE_RETRY_ROUTE)
 # A dashboard bound beyond loopback (a container's 0.0.0.0) is reachable by clients that choose their
 # own Host header, so it also requires an access token: `Authorization: Bearer`, or the opaque session cookie
 # that POST /login (or /login#token=...) hands to browsers. Set by main(); None means loopback-only (no token).
@@ -278,9 +279,10 @@ def api_knowledge(
     params: list = []
 
     if search:
-        conds.append("(content LIKE ? OR context LIKE ? OR tags LIKE ?)")
-        like = f"%{search}%"
-        params.extend([like, like, like])
+        from memory_core.substring_index import term_predicate
+        term_sql, term_params = term_predicate(db, search, is_postgres=False, alias="")
+        conds.append(term_sql)
+        params.extend(term_params)
     if ktype:
         conds.append("type=?")
         params.append(ktype)
@@ -4362,6 +4364,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except Exception:
                 # Marker left in place if import fails — harmless
                 pass
+        html = html.replace("__CSRF__", CSRF_TOKEN)
         from dashboard_i18n import prepare_page
         html = prepare_page(html)
         nonce = secrets.token_urlsafe(CSP_NONCE_BYTES)
@@ -4623,8 +4626,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._length_rejection(length)
         return None
 
+    def _queue_retry(self, body: object) -> None:
+        """POST /api/v6/queues/retry {"queue": ...}: re-queue that queue's failed rows."""
+        from dashboard_v6 import retry_failed_in_db
+
+        queue = body.get("queue") if isinstance(body, dict) else None
+        if not DB_PATH.exists():
+            self._send_error(503, "Database not found at " + str(DB_PATH))
+            return
+        try:
+            self._send_json(retry_failed_in_db(DB_PATH, str(queue)))
+        except ValueError as error:
+            self._send_error(400, str(error))
+        except (OSError, sqlite3.Error) as error:
+            sys.stderr.write(f"[dashboard] {QUEUE_RETRY_ROUTE} failed: {error}\n")
+            self._send_error(500, str(error))
+
     def do_POST(self) -> None:
-        """Settings writes and stored-credential redaction; everything else is read-only."""
+        """Settings writes, stored-credential redaction and queue retries; everything else is read-only."""
         if self._refused():
             return
         path = urlparse(self.path).path.rstrip("/")
@@ -4645,6 +4664,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(self._declared_length() or 0) or b"{}")
         except ValueError:
             self._send_error(400, "Body is not valid JSON")
+            return
+        if path == QUEUE_RETRY_ROUTE:
+            self._queue_retry(body)
             return
         if path == "/api/settings":
             unconfirmed = endpoint_changes_needing_confirmation(body)

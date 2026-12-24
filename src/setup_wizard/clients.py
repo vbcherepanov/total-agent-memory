@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Literal
 
 from setup_wizard.contracts import WizardError
-from setup_wizard.files import PRIVATE_MODE, atomic_write
+from setup_wizard.files import PRIVATE_MODE
 from setup_wizard.locations import install_root
+from setup_wizard.safe_write import BACKUP_INFIX, WriteOutcome, safe_replace
 
 SERVER_NAME = "memory"
 NPM_SERVER_NAME = "total-agent-memory"
@@ -185,6 +186,14 @@ def _servers(data: dict, key: str, path: Path) -> dict:
     return servers
 
 
+def _server_json(fmt: Format, entry: ServerEntry) -> dict:
+    """The entry as the client stores it under its servers key."""
+    if fmt == "opencode-json":
+        return {"type": "local", "command": [entry.command, *entry.args], "environment": dict(entry.env),
+                "enabled": True}
+    return {"command": entry.command, "args": list(entry.args), "env": dict(entry.env)}
+
+
 def _quoted(value: str) -> str:
     """A JSON string is also a valid TOML basic string and YAML double-quoted scalar."""
     return json.dumps(value)
@@ -237,6 +246,9 @@ class Change:
     text: str
     mode: int | None = None
     notes: list[str] = field(default_factory=list)
+    entry: ServerEntry | None = None
+    removal: bool = False
+    dropped: tuple[str, ...] = ()
 
 
 def _drop_npm_entry(servers: dict, path: Path, notes: list[str]) -> None:
@@ -255,9 +267,11 @@ def plan(client: Client, entry: ServerEntry, host: Host, private: bool, root: Pa
     if client.format == "codex-toml":
         text = _read_toml(path)
         block = _codex_block(entry)
+        dropped: tuple[str, ...] = ()
         if CODEX_NPM_TABLE.search(text):
             text = CODEX_NPM_TABLE.sub("\n", text).strip("\n") + "\n"
             notes.append(f"replaced the older '{NPM_SERVER_NAME}' table in {path}")
+            dropped = (NPM_SERVER_NAME,)
         if CODEX_BLOCK.search(text):
             text = CODEX_BLOCK.sub(lambda _match: block, text, count=1)
         else:
@@ -269,7 +283,7 @@ def plan(client: Client, entry: ServerEntry, host: Host, private: bool, root: Pa
             tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path} would not be valid TOML after the update ({exc}); edit it by hand") from exc
-        return Change(client, path, text, mode, notes)
+        return Change(client, path, text, mode, notes, entry, dropped=dropped)
     if client.format == "aider-read":
         skill = skill_file(root)
         if not skill.is_file():
@@ -288,17 +302,19 @@ def plan(client: Client, entry: ServerEntry, host: Host, private: bool, root: Pa
         block = {"name": "total-agent-memory", "version": CONTINUE_BLOCK_VERSION, "schema": "v1",
                  "mcpServers": [{"name": SERVER_NAME, "command": entry.command, "args": list(entry.args),
                                  "env": dict(entry.env)}]}
-        return Change(client, path, json.dumps(block, indent=2, ensure_ascii=False) + "\n", mode, notes)
+        return Change(client, path, json.dumps(block, indent=2, ensure_ascii=False) + "\n", mode, notes, entry)
     data = read_json(path)
+    dropped = ()
     if client.format == "opencode-json":
         data.setdefault("$schema", "https://opencode.ai/config.json")
-        _servers(data, "mcp", path)[SERVER_NAME] = {"type": "local", "command": [entry.command, *entry.args],
-                                                    "environment": dict(entry.env), "enabled": True}
+        _servers(data, "mcp", path)[SERVER_NAME] = _server_json(client.format, entry)
     else:
         servers = _servers(data, "mcpServers", path)
         _drop_npm_entry(servers, path, notes)
-        servers[SERVER_NAME] = {"command": entry.command, "args": list(entry.args), "env": dict(entry.env)}
-    return Change(client, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode, notes)
+        dropped = (NPM_SERVER_NAME,) if notes else ()
+        servers[SERVER_NAME] = _server_json(client.format, entry)
+    return Change(client, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode, notes, entry,
+                  dropped=dropped)
 
 
 def plan_removal(client: Client, host: Host) -> Change | None:
@@ -308,21 +324,130 @@ def plan_removal(client: Client, host: Host) -> Change | None:
         return None
     if client.format == "codex-toml":
         text = _read_toml(path)
-        return Change(client, path, CODEX_TABLE.sub("", CODEX_BLOCK.sub("", text)).strip("\n") + "\n")
+        return Change(client, path, CODEX_TABLE.sub("", CODEX_BLOCK.sub("", text)).strip("\n") + "\n", removal=True)
     if client.format == "aider-read":
-        return Change(client, path, AIDER_BLOCK.sub("", path.read_text(encoding="utf-8")).strip("\n") + "\n")
+        return Change(client, path, AIDER_BLOCK.sub("", path.read_text(encoding="utf-8")).strip("\n") + "\n",
+                      removal=True)
     if client.format == "continue-block":
-        return Change(client, path, "")
+        return Change(client, path, "", removal=True)
     data = read_json(path)
     del data["mcp" if client.format == "opencode-json" else "mcpServers"][SERVER_NAME]
-    return Change(client, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    return Change(client, path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", removal=True)
 
 
-def write(change: Change) -> None:
-    if change.client.format == "continue-block" and not change.text:
-        change.path.unlink()
+Action = Literal["add", "replace", "remove", "unchanged"]
+
+
+def change_action(change: Change, host: Host) -> Action:
+    """What applying ``change`` does to the file on disk right now."""
+    existing = change.path.read_bytes() if change.path.exists() else None
+    if existing == (None if change.removal and not change.text else change.text.encode("utf-8")):
+        return "unchanged"
+    if change.removal:
+        return "remove"
+    return "replace" if current_entry(change.client, host) is not None else "add"
+
+
+def describe_change(change: Change, host: Host) -> list[str]:
+    """Dry-run report lines for one client: the file and exactly which entry would be added, replaced or removed."""
+    action = change_action(change, host)
+    head = f"{change.client.label}: {change.path}: "
+    if action == "unchanged":
+        return [head + "up to date, nothing would be written and no backup made"]
+    if change.client.format == "aider-read":
+        subject = "the memory-protocol 'read:' block"
+    elif change.client.format == "continue-block":
+        subject = f"the file {change.path.name}"
+    else:
+        subject = f"server entry '{SERVER_NAME}'"
+    detail = ""
+    if change.entry is not None:
+        keys = ", ".join(sorted(change.entry.env)) or "none"
+        detail = f" (command={change.entry.command}, args={list(change.entry.args)}, env keys: {keys})"
+    lines = [head + f"would {action} {subject}{detail}"]
+    if change.path.exists():
+        lines.append(f"  a backup {change.path.name}{BACKUP_INFIX}<UTC timestamp> would be made first")
+    lines.extend(f"  {note}" for note in change.notes)
+    return lines
+
+
+_MISSING = object()
+
+
+def _mismatch(what: str) -> ConfigError:
+    return ConfigError(what)
+
+
+def _check_others(before: Mapping, after: Mapping, skip: set[str], label: str) -> None:
+    for key, value in before.items():
+        if key not in skip and after.get(key, _MISSING) != value:
+            raise _mismatch(f"{label} '{key}' changed")
+
+
+
+def _verify_json(change: Change, before: bytes | None) -> None:
+    fmt = change.client.format
+    after = read_json(change.path)
+    old = json.loads(before.decode("utf-8")) if before and before.strip() else {}
+    if fmt == "continue-block":
+        servers = after.get("mcpServers")
+        found = next((s for s in servers if isinstance(s, dict) and s.get("name") == SERVER_NAME), None) \
+            if isinstance(servers, list) else None
+        if change.entry is None or found is None or found.get("command") != change.entry.command \
+                or found.get("args") != list(change.entry.args):
+            raise _mismatch(f"the '{SERVER_NAME}' server is missing or has another command")
         return
-    atomic_write(change.path, change.text, change.mode)
+    key = "mcp" if fmt == "opencode-json" else "mcpServers"
+    _check_others(old, after, {key}, "top-level key")
+    servers, old_servers = after.get(key), old.get(key) or {}
+    if not isinstance(servers, dict):
+        raise _mismatch(f"'{key}' is missing")
+    _check_others(old_servers, servers, {SERVER_NAME, *change.dropped}, "server")
+    if change.removal:
+        if SERVER_NAME in servers:
+            raise _mismatch(f"the '{SERVER_NAME}' entry is still present")
+    elif change.entry is None or servers.get(SERVER_NAME) != _server_json(fmt, change.entry):
+        raise _mismatch(f"the '{SERVER_NAME}' entry does not have the expected command")
+
+
+def _verify_toml(change: Change, before: bytes | None) -> None:
+    after = tomllib.loads(change.path.read_text(encoding="utf-8"))
+    old = tomllib.loads(before.decode("utf-8")) if before else {}
+    _check_others(old, after, {"mcp_servers"}, "top-level key")
+    servers = after.get("mcp_servers", {})
+    _check_others(old.get("mcp_servers", {}), servers, {SERVER_NAME, *change.dropped}, "server")
+    if change.removal:
+        if SERVER_NAME in servers:
+            raise _mismatch(f"the '{SERVER_NAME}' table is still present")
+        return
+    table = servers.get(SERVER_NAME)
+    if change.entry is None or not isinstance(table, dict) or table.get("command") != change.entry.command \
+            or table.get("args") != list(change.entry.args) or table.get("env") != dict(change.entry.env):
+        raise _mismatch(f"the '{SERVER_NAME}' table does not have the expected command")
+
+
+def _verify_aider(change: Change, before: bytes | None) -> None:
+    text = change.path.read_text(encoding="utf-8")
+    old = before.decode("utf-8") if before else ""
+    if bool(AIDER_BLOCK.search(text)) == change.removal:
+        raise _mismatch("the memory block is missing" if not change.removal else "the memory block is still present")
+    if AIDER_BLOCK.sub("", text).strip() != AIDER_BLOCK.sub("", old).strip():
+        raise _mismatch("lines outside the memory block changed")
+
+
+def verify_change(change: Change, before: bytes | None) -> None:
+    """Re-read the written file: TAM's entry is as planned and everything else is as it was; raises ConfigError."""
+    if change.removal and not change.text and change.client.format == "continue-block":
+        if change.path.exists():
+            raise _mismatch("the file is still present")
+        return
+    {"codex-toml": _verify_toml, "aider-read": _verify_aider}.get(change.client.format, _verify_json)(change, before)
+
+
+def write(change: Change) -> WriteOutcome:
+    """Back up the existing config, write, re-read to verify, and restore the backup if the check fails."""
+    text = None if change.client.format == "continue-block" and not change.text else change.text
+    return safe_replace(change.path, text, change.mode, lambda before: verify_change(change, before))
 
 
 @dataclass(frozen=True)

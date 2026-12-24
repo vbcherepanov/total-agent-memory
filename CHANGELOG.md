@@ -6,6 +6,63 @@ and versions use [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [15.1.0] - 2026-12-23
+
+A release that removes noise a store collects over months of use, makes background extraction survive long records, and adds the commands that tell a user what an install is doing. Several defaults change; each is listed under Changed with the setting that restores the old behaviour.
+
+### Added
+
+- **`tam doctor`.** Checks the memory directory, the SQLite file and its migrations, the shared daemon, hook paths, client registrations, token file modes, the model cache, the background queues and the scheduled jobs, and prints the command that fixes each problem. `--fix` applies only the safe fixes (file modes, a missing memory directory), `--json` prints the report as JSON, `--scan-secrets` and `--check-updates` are opt-in because one reads the whole store and the other contacts the network.
+- **`tam queue status|retry`.** Shows pending, done, failed and stuck rows of the background queues and moves failed rows back to pending. The dashboard queue panel has the same action as a "Retry failed" button and splits the failed count into re-runs (the record already has an extraction) and records without data.
+- **`tam update`.** `--check` compares the installed version with the latest release and prints the upgrade command for this install method (git checkout, pip or uv environment, Homebrew, pipx, Docker). Without `--check` it upgrades a git checkout or a pip/uv environment after taking a database snapshot, to exactly the announced release (`==X.Y.Z`, or the release tag for a git checkout), and reports a failure when the installed version differs afterwards. The weekly check now works for every install method, not only git checkouts. Automatic updates are opt-in: with `TAM_AUTO_UPDATE=1` the scheduled check installs patch and minor releases; a new major version is only announced. `TAM_UPDATE_CHECK=0` turns the scheduled check off. The check is one anonymous HTTPS request.
+- **`tam uninstall`.** Prints, and with confirmation carries out, a plan: scheduled jobs, client MCP entries, hooks and the runtime directory. Hook scripts are removed only when they are identical to the ones TAM ships; a script you changed is kept and listed, and a `.bak` of your original is put back. The memory directory is kept unless `--delete-data` is given and confirmed by typing `DELETE`; `--dry-run` and `--json` only show the plan.
+- **`tam setup --dry-run`, and backups of client configuration files.** A dry run lists the entry that would be written to each client file and writes nothing. A real run copies the previous file to `<name>.tam-backup-<UTC time>` with the same permissions, re-reads the file after writing, and restores the copy if another entry changed, unless another program has written the file in the meantime. A symlinked configuration file stays a symlink. A configuration file that cannot be parsed is not overwritten.
+- **Search by part of a word.** A second full-text index (FTS5 `trigram`; `pg_trgm` on PostgreSQL) lets `memory_recall` find part of an identifier, a path fragment, an error code or a word stem: `set_wired` finds `set_wired_limit`. The tier runs when the query looks like an identifier or path, or when the word tiers returned fewer results than asked for; `MEMORY_SUBSTRING_SEARCH=off` disables it. On a synthetic store of 130,000 records the right record was in the first five for 40 of 40 such queries, against 9 of 40 before. The index adds about 2.3 times the size of the stored text and is built in the background after the upgrade, in small batches that do not block other writers or delay the start; `memory_stats.substring_search` shows the progress. Until it is complete the tier returns what is indexed so far. `lookup-memory`, the dashboard search box and `file_context` use the same index in place of a scan once it is complete. A broken or missing index never blocks a save.
+- **Recall results say where a record came from.** Entries in `full` and `summary` detail carry `source` (`explicit`, `auto`, `import` and so on).
+- **Capture filters for hooks.** `TAM_CAPTURE_DENY` and `TAM_CAPTURE_ALLOW` select tools by name, `TAM_CAPTURE_DENY_PATHS` adds path patterns, `TAM_CAPTURE_OUTPUT_MAX` caps the stored output.
+- **Importers for agent transcripts and plain files.** `tam import claude-code`, `tam import codex`, and `tam import json|jsonl|csv`. Transcript imports take only typed user messages unless `--include-assistant` is given; tool results and injected context are never imported. `--dry-run --json` prints a `preview_id`, and `--expect-preview <id>` refuses to import when the record set has changed since the preview.
+- **`INSTALL_FOR_AGENTS.md`**: a runbook a coding agent can follow to install TAM, previewing each change first.
+- `MEMORY_QUEUE_CONCURRENCY` (default 1): number of language-model requests kept in flight while the extraction and enrichment queues drain. Database writes stay on one thread.
+- A "Support the project" section in the README, a Funding link in the package metadata, and PayPal next to GitHub Sponsors in the repository's Sponsor button.
+
+### Changed
+
+- **Automatic summaries are no longer returned by `memory_recall` or offered as prompt hints.** Records tagged `turn-autosave`, `session-autosave` and `context-recovery` are excluded by default; session notes written by `session_end` are not. Pass `include_auto=true` to `memory_recall`, search by tag, or set `MEMORY_RECALL_EXCLUDED_TAGS` to get them back.
+- **`additional_solutions` is off by default.** It ordered records by confidence and use count, not by relevance, and returned records of unrelated projects. `MEMORY_RECALL_ADDITIONAL_SOLUTIONS=true` restores it, now limited to the query's project.
+- **Inferred "transitive" facts are no longer written as memory records.** On a ten-month-old store they were 62 % of the active records and 17 of 19,322 had ever been returned by a search. `MEMORY_TRANSITIVE_FACTS=true` restores the phase. Existing records are not touched.
+- **The digest reports contradictions and no longer resolves them.** The check is a text heuristic without a model, and it retired the older record of every pair it found. `MEMORY_DIGEST_RESOLVE_CONTRADICTIONS=true` restores the old behaviour.
+- **Hooks do not store the content of sensitive files.** For `.env`, `*.pem`, `*.key`, `id_rsa*`, `credentials.json`, `.netrc` and similar files, and for anything under `.ssh`, `.aws`, `.gnupg`, `.azure`, `.config/gcloud`, `.kube/config` and `.docker/config.json`, an observation keeps the tool name and the path and drops the content. Before, the content was stored after secret redaction, so values that did not look like credentials stayed on disk. A shell glob that could match such a name (`cat .env*`) is treated the same way. TAM's own memory tools are no longer captured as observations. `TAM_CAPTURE_DENY_PATHS_DEFAULTS=0` restores the old behaviour.
+- **Orphan backfill starts at three mentions**, in the tool and in the launchd, systemd, Windows and Docker schedules (it was one). Unknown command-line flags are now an error.
+- Installers set `MEMORY_TRIPLE_MAX_PREDICT=1024` (it was 512, too small for an answer in the extraction schema).
+- In `lookup-memory`, the dashboard search box and `file_context`, `%` and `_` in a search term are literal characters.
+- A prompt hint from the cold path needs three matching words (`TAM_HOOK_RECALL_MIN_TERMS`), or all of them when the prompt has fewer.
+
+### Fixed
+
+- **The orphan-backfill job re-queued the same records forever.** It took the 500 most-mentioned graph nodes without edges and queued their records for extraction again, including records that had already been processed, up to four times a day. On one store this was 6,863 queue entries in two weeks while the number of such nodes went up. The tool now remembers which record it queued, for which content and which model (`orphan_backfill_attempts`, migration 060), skips those, does not count nodes with nothing left to try against its limit, and stops at `MEMORY_ORPHAN_BACKFILL_DAILY_CAP` entries a day (default 500). A second run in a row queues nothing. The guard is in the tool, so installs that keep their old schedule are covered.
+- **Triple extraction failed on long records.** The model was asked for JSON in plain text and the answer was cut off at the token limit, so it could not be parsed; text after the first 6,000 characters was never read. Extraction now asks for the answer by JSON schema on every provider, splits a long record into parts and merges the results, and retries a cut-off answer on two halves, with at most `MEMORY_TRIPLE_MAX_CALLS` model calls per record (default 24). A failure records whether the answer was cut off and its last characters, with secrets redacted.
+- **A failed extraction is no longer recorded as done.** An unreachable model parks the queue row for a later attempt without using one up; an answer that cannot be parsed counts as a failed attempt. Before, both stored an empty result.
+- **Retired "transitive" records were created again on the next pass**, because the check for an existing record looked only at active ones: one store had 117,272 rows for 31,980 distinct facts. The check now covers every status, and a fact needs both ends linked to the project.
+- **Excluded tags could shorten a search result.** The filter ran after the candidate list was cut, so excluded records took places and the answer came back with fewer records than asked for. The exclusion is now part of the candidate queries, and rows added later by graph expansion and the relation router are filtered too.
+- **Prompt hints from the cold path offered automatic summaries and inferred facts, and one common word was enough for a hint.** The cold path now applies the same tag exclusion as recall, skips `auto` and `transitive` records, and matches Russian word forms by stem as recall does.
+- **Secret redaction missed common forms.** Now covered: `redis://:password@host`, names such as `OPENAI_API_KEY=`, `GH_TOKEN=`, `DB_PASS=` and `PGPASSWORD=`, `"password": "..."` inside text, quoted values with spaces, `mysql -p...`, `sshpass -p`, `--password`, `curl -u user:password`, `user:password@host:port` without a scheme, and "password is ..." / «пароль: ...» in prose when the value looks like a credential. The previous code missed 45 of 48 such cases and altered 8 ordinary sentences; this version alters none of them. The key name stays readable (`token=[REDACTED]`). An e-mail pattern that took tens of seconds on a 200 KB crafted string is fixed.
+- **Semantic search did not see a tag change until the next restart or write of another kind.** The store revision now changes when a record's tags change (migration 062).
+- **The HTTP transport's Host check follows MCP SDK 2.4.** The guard used with SDK releases that have no check of their own accepted `localhost:` with an empty or non-numeric port and compared case-sensitively. It now requires a numeric port and ignores case, as the SDK does.
+
+### Removed
+
+- The manuscript in `paper/` and the workflow that built its PDF. The architecture figure moved to `docs/assets/`. The Zenodo preprint stays the citable description of the software.
+
+### Documentation
+
+- `docs/configuration.md` describes every setting above; `docs/upgrading.md` has a section on checking for and installing updates and on the index built at first start; `docs/installation.md` describes `tam uninstall`; `docs/importing.md` the new import kinds; `SECURITY.md` what hooks capture.
+- `tam redact-existing`: a count of zero means that no known pattern matched, not that the store is clean, and the backup made before redaction still holds the original values.
+
+### Upgrade notes
+
+- Migrations 060 to 062 (PostgreSQL 0023 to 0025) run at the first start and are fast on a store of any size. On PostgreSQL the server then builds three `pg_trgm` indexes in the background.
+- Scheduled jobs installed by an earlier version keep `--min-mentions=1` until the installer is run again; the new guard in the tool covers them either way.
+
 ## [15.0.3] - 2026-12-14
 
 ### Fixed
@@ -26,7 +83,7 @@ and versions use [Semantic Versioning](https://semver.org/).
 
 - **The documentation is ordered by reader.** `docs/README.md` is the index: what to read first, everyday use, team server, benchmarks, internals. The README's documentation section lists five pages in reading order. `docs/installation.md`, `docs/tools.md` and `docs/upgrading.md` are rewritten and a third to a half shorter; `docs/configuration.md` is grouped by topic and starts with the settings most people change.
 - **`docs/benchmarks.md` starts with the current release.** It reports LoCoMo by cross-encoder setting and by category for 15.0.2, the two known conditions under which two runs can rank differently, and measured write and search cost. The 13.0.0 tables stay under their own heading. The LoCoMo category names in the old tables were wrong for three categories (282 questions are multi-hop, 92 open-domain, 841 single-hop) and are corrected.
-- The README's benchmark section has one table of current-release numbers and the commands that reproduce it. The paragraph that compared the JOSS editor's measurements with ours is removed.
+- The README's benchmark section has one table of current-release numbers and the commands that reproduce it. The paragraph that compared an outside measurement with ours is removed.
 - `docs/TEAM_SERVER_V14.md` and `docs/LLM_V14.md`, which were in Russian, are replaced by `docs/team-server-reference.md` and `docs/llm-settings.md` in English.
 - Notes on old versions, the April 2026 feature comparison and the v8 to v13 roadmap moved to `docs/archive/`.
 - The first start downloads about 370 MB of models (text embedder about 240 MB, cross-encoder about 130 MB); the README said 330 MB.
@@ -86,7 +143,7 @@ and versions use [Semantic Versioning](https://semver.org/).
 - Embedding reconciliation includes missing vectors and legacy identities, and reports missing, stale, unknown, pending, failed and unqueued coverage separately.
 - Personal and team retrieval share historical-value ordering within each scope and project. Optional reranking and diversity selection cannot discard the requested historical value before the final result limit.
 - URL ingestion retains failed files for retry, reuses durable receipts after a move failure, and bounds response size, content types and download time.
-- **JOSS review fixes (#54–#58).** `memory_recall(expand_context=true)` no longer returns records of other projects: the scope applies before candidates are chosen (#54). A repeated save keeps the tags of the record it replaces and reports the superseded ids; update errors and async metadata are reported (#55). `benchmark` and `memory_eval_locomo` run on pip and Docker installs, read the real LoCoMo format and report errors instead of zero scenarios (#56). The reflection and scheduler containers report health from a live worker heartbeat, so Compose no longer shows them as unhealthy (#57). Six smaller API and search problems from #58 are fixed (skill and kind handling, selectors, episode terms, concept boundary, correction example).
+- **Review fixes (#54–#58).** `memory_recall(expand_context=true)` no longer returns records of other projects: the scope applies before candidates are chosen (#54). A repeated save keeps the tags of the record it replaces and reports the superseded ids; update errors and async metadata are reported (#55). `benchmark` and `memory_eval_locomo` run on pip and Docker installs, read the real LoCoMo format and report errors instead of zero scenarios (#56). The reflection and scheduler containers report health from a live worker heartbeat, so Compose no longer shows them as unhealthy (#57). Six smaller API and search problems from #58 are fixed (skill and kind handling, selectors, episode terms, concept boundary, correction example).
 - **Auto-consolidated rules reach `self_rules_context`.** Rules that `learn_error` creates after repeated errors were stored with the scope `project`, which no project query matched, and one project's rule hid the same pattern in another. They now carry `global` or `project:<name>` (`src/rule_scopes.py`), consolidation checks existing rules per project, and migration 053 repairs stored rows. Thanks @alex09x (#53) for reporting and fixing the delivery.
 - **PostgreSQL date functions follow SQLite 3.50 (#46).** Fractional seconds are truncated, not rounded, at sub-millisecond boundaries, and midnight values are normalized the same way on both backends (PostgreSQL compat migrations 0002–0003).
 - `ingest_codebase` runs off the transport loop, so indexing a folder with media no longer stalls other stdio and HTTP calls.
@@ -127,11 +184,11 @@ and versions use [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **Multilingual cross-encoder by default.** `MEMORY_CROSS_RERANK_MODEL` now defaults to `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (INT8 ONNX on ARM64), so Russian, Ukrainian and other non-Latin queries are reranked too. On LoCoMo retrieval the default mode gives R@1 0.488, R@5 0.745, R@10 0.819 (v14: 0.473, 0.746, 0.826). Set `MEMORY_CROSS_RERANK_MODEL=Xenova/ms-marco-MiniLM-L-6-v2` for the previous English model.
-- **Paper and installation guide.** `paper/paper.md` now says the cross-encoder runs by default once its model has loaded, that only runs with it off are guaranteed to repeat, and that it raises query cost to hundreds of milliseconds. The README and `docs/installation.md` describe the first-start download (about 330 MB), `TAM_MODEL_CACHE`, the Homebrew source build, the six compose services, port conflicts, and Ollama as optional.
+- **Installation guide.** The README and `docs/installation.md` describe the first-start download (about 330 MB), `TAM_MODEL_CACHE`, the Homebrew source build, the six compose services, port conflicts, and Ollama as optional.
 
 ### Security
 
-- **GHSA-f2j3-chh4-47jw: the Docker command in the README exposed the dashboard to the network (versions before 14.10.0).** `docker run -p 37737:37737` published the port on every host interface, and the dashboard had no authentication, so any host that could reach the port could read the memory store. 14.10.0 already fixed this (loopback port mappings and a required token beyond loopback); `SECURITY.md` now lists 14.x as supported, records the advisory, and describes safe remote access. Reported by @alex09x during the JOSS review.
+- **GHSA-f2j3-chh4-47jw: the Docker command in the README exposed the dashboard to the network (versions before 14.10.0).** `docker run -p 37737:37737` published the port on every host interface, and the dashboard had no authentication, so any host that could reach the port could read the memory store. 14.10.0 already fixed this (loopback port mappings and a required token beyond loopback); `SECURITY.md` now lists 14.x as supported, records the advisory, and describes safe remote access. Reported by @alex09x.
 
 ### Fixed
 

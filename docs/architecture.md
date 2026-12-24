@@ -1,6 +1,6 @@
 # Architecture
 
-![Write path, recall path and store layout](../paper/architecture.png)
+![Write path, recall path and store layout](assets/architecture.png)
 
 An MCP client (Claude Code, Codex CLI, Cursor or any other) talks to the
 server over stdio or HTTP. Writes go through `memory_save`, `memory_update`
@@ -8,6 +8,15 @@ and `kg_add_fact`; each change creates a new version and keeps the history.
 Recall runs several retrieval tiers and fuses their ranked lists with
 reciprocal rank fusion. The default `fast` profile computes embeddings locally
 and makes no LLM call on write or search.
+
+The tiers are full-text (BM25 over `knowledge_fts`), semantic, HyDE, multi-representation, fuzzy,
+substring, graph, episodes, atomic facts, directives, multi-query and query entities; each has a weight in
+`MEMORY_RECALL_TIER_WEIGHTS` and `0` switches it off. The `substring` tier reads a second full-text
+index, `knowledge_trigram` (migration 061), built with FTS5's trigram tokenizer over content, context and
+tags, so a fragment of a word, identifier or path is found where whole-word search is not. On PostgreSQL
+the same text has `pg_trgm` GIN indexes (workspace migration 0024). It is external-content, so it adds
+postings only; the update and delete triggers keep it in step with `knowledge`, and `memory_rebuild_fts`
+rebuilds it together with `knowledge_fts`.
 
 One store is one directory: a SQLite database with records, versions, the FTS5
 index, float32 and binary vectors and the knowledge graph, plus a ChromaDB
@@ -41,7 +50,7 @@ that the `fast` hot path makes no LLM or network call.
                   │    │ memory_upd   │  │  6-stage pipeline:  │     │
                   │    │ kg_add_fact  │  │  BM25  (FTS5)       │     │
                   │    │ learn_error  │  │  + dense (FastEmbed)│     │
-                  │    │ file_context │  │  + fuzzy            │     │
+                  │    │ file_context │  │  + fuzzy, substring │     │
                   │    │ workflow_*   │  │  + graph expansion  │     │
                   │    │ analogize    │  │  + CrossEncoder †   │     │
                   │    │ ingest_code  │  │  + MMR diversity †  │     │

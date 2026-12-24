@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from extract_transcript import extract, auto_save_knowledge, sanitize
 from paths import memory_dir
+from ambient.capture_policy import DEFAULT_OUTPUT_MAX, clip_output
 
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
 _MEM_DIR = memory_dir()
@@ -143,6 +144,7 @@ def capture_tool_observation(
     session_id: str | None = None,
     project: str | None = None,
     queue_dir: Path | None = None,
+    max_chars: int = DEFAULT_OUTPUT_MAX,
 ) -> Path | None:
     """Enqueue one PostToolUse observation for deferred processing.
 
@@ -172,11 +174,8 @@ def capture_tool_observation(
     fname = f"pending-tool-obs-{sid}-{ts}.json"
     fpath = qdir / fname
 
-    # Truncate oversized tool outputs (10KB is plenty for post-hoc analysis).
-    MAX_CHARS = 10_000
     # Redact before truncating so a cut cannot leave half a key unrecognised.
-    output = sanitize(output)
-    truncated = output if len(output) <= MAX_CHARS else output[:MAX_CHARS] + "\n... [truncated]"
+    truncated = clip_output(sanitize(output), max_chars)
 
     payload = {
         "kind": "tool_observation",

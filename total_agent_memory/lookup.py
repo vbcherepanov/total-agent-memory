@@ -72,6 +72,15 @@ def _has_fts(conn: sqlite3.Connection) -> bool:
         return False
 
 
+def _substring_predicate(conn: sqlite3.Connection, term: str) -> tuple[str, list[str]]:
+    """`k.content` contains `term`, literally: the trigram index narrows it when the store has one."""
+    _src = Path(__file__).resolve().parent.parent / "src"
+    if str(_src) not in sys.path:
+        sys.path.insert(0, str(_src))
+    from memory_core.substring_index import term_predicate
+    return term_predicate(conn, term, is_postgres=False, alias="k", columns=("content",))
+
+
 def search(
     conn: sqlite3.Connection,
     query: str,
@@ -113,14 +122,15 @@ def search(
         )
         rows = conn.execute(sql, (_fts_query(query), *params, limit)).fetchall()
     else:
+        term_sql, term_params = _substring_predicate(conn, query)
         sql = (
             "SELECT k.id, k.project, k.type, k.content, k.tags, k.created_at, "
             "       0.0 AS score "
             "FROM knowledge k "
-            f"WHERE {' AND '.join(where)} AND k.content LIKE ? "
+            f"WHERE {' AND '.join(where)} AND {term_sql} "
             "ORDER BY k.created_at DESC LIMIT ?"
         )
-        rows = conn.execute(sql, (*params, f"%{query}%", limit)).fetchall()
+        rows = conn.execute(sql, (*params, *term_params, limit)).fetchall()
 
     return [dict(r) for r in rows]
 

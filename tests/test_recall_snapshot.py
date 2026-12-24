@@ -316,7 +316,7 @@ def test_snapshot_episodes_filter_constituents_before_channel_limits(snapshot_se
                                            lambda _: [1.0, 0.0], scope=scope)] == [expected]
     result = server.recall.search(
         "cobalt", project="snapshot", as_of=T1, limit=1,
-        tier_weights={name: 0 for name in ("fts", "semantic", "fuzzy", "graph", "multi_repr", "hyde",
+        tier_weights={name: 0 for name in ("fts", "semantic", "fuzzy", "substring", "graph", "multi_repr", "hyde",
                                           "atomic_facts", "directives", "query_entity", "multi_query")},
     )
     assert _ids(result) == {first}
@@ -350,7 +350,7 @@ def test_snapshot_hyde_searches_historical_vectors(snapshot_server, monkeypatch)
     monkeypatch.setattr(server, "hyde_expand", hypothetical_vector)
     result = server.recall.search(
         "routing configuration", project="snapshot", as_of=T1, limit=1, _explain=True,
-        tier_weights={name: 0 for name in ("fts", "semantic", "fuzzy", "graph", "multi_repr", "episode",
+        tier_weights={name: 0 for name in ("fts", "semantic", "fuzzy", "substring", "graph", "multi_repr", "episode",
                                           "atomic_facts", "directives", "query_entity", "multi_query")},
     )
     assert _ids(result) == {first}
@@ -558,6 +558,7 @@ def test_snapshot_cognitive_solutions_keep_historical_scope(snapshot_server, mon
     engine = CognitiveEngine(db)
     scope = SearchScope(project="snapshot", as_of=T1)
     if channel == "mcp":
+        monkeypatch.setenv("MEMORY_RECALL_ADDITIONAL_SOLUTIONS", "1")
         server._v5_modules["cognitive"] = engine
         result, is_error = asyncio.run(server._call_tool_impl("memory_recall", {
             "query": "cobalt", "project": "snapshot", "as_of": T1, "limit": 1,
