@@ -602,6 +602,7 @@ def test_hostile_version_strings_are_rejected_before_any_runner_call(tmp_path, e
     assert updater.latest_release(tmp_path / "mem", Net(github=None), repo=REPO, now=NOW) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="update.sh is a POSIX-only updater")
 def test_update_sh_validates_the_tag_pattern(tmp_path):
     import subprocess
 

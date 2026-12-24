@@ -11,6 +11,7 @@ import platform
 import stat
 import sys
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -190,6 +191,16 @@ def test_backups_are_rotated_to_the_newest_few(home):
     contents = [json.loads(b.read_text(encoding="utf-8")).get("mcpServers", {}).get("memory", {}).get("command")
                 for b in backups]
     assert contents == [f"{COMMAND}-{i}" for i in range(MAX_BACKUPS + 3 - MAX_BACKUPS - 1, MAX_BACKUPS + 2)]
+
+
+def test_backups_on_one_clock_reading_do_not_collide(home):
+    path = seed(home, "cursor")
+    moment = datetime(2026, 1, 2, 3, 4, 5, 999999, tzinfo=UTC)
+    first, second, third = (safe_write.make_backup(path, moment) for _ in range(3))
+    assert len({first, second, third}) == 3
+    assert safe_write.list_backups(path) == [first, second, third]
+    assert first.name.endswith("20260102T030405999999Z") and second.name.endswith("20260102T030406000000Z")
+    assert all(copy.read_bytes() == path.read_bytes() for copy in (first, second, third))
 
 
 def test_rotation_ignores_files_that_are_not_tam_backups(home):

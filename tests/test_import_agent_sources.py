@@ -264,7 +264,7 @@ def test_csv_records_columns_bad_rows_and_multiline_cells(tmp_path):
         '"Line one\nline two of a cell",lesson,api,"a;b",2026-02-01T00:00:00Z,x\n'
         "Bad type cell,mystery,api,,,\n"
         "Too many cells,fact,api,,,,surplus,more\n"
-        "Plain csv record,,,,,\n", encoding="utf-8")
+        "Plain csv record,,,,,\n", encoding="utf-8", newline="\n")
     found, stats = records_of(csv_records, path)
     assert [r.text for r in found] == ["Line one\nline two of a cell", "Plain csv record"]
     assert found[0].tags == ("import-csv", "a", "b") and found[0].knowledge_type == "lesson"

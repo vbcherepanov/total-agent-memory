@@ -648,7 +648,7 @@ def _save_works(server, store):
     return store.db.execute("SELECT content FROM knowledge WHERE id=?", (kid,)).fetchone()[0]
 
 
-@pytest.mark.parametrize("damage", ["dropped_table", "dropped_state", "emptied_shadow_table"])
+@pytest.mark.parametrize("damage", ["dropped_table", "dropped_state", "emptied_shadow_table", "emptied_config_table"])
 def test_a_broken_index_never_blocks_saves(tmp_path, monkeypatch, damage):
     import server
 
@@ -659,8 +659,10 @@ def test_a_broken_index_never_blocks_saves(tmp_path, monkeypatch, damage):
         first.db.execute("DROP TABLE knowledge_trigram")
     elif damage == "dropped_state":
         first.db.execute("DROP TABLE knowledge_trigram_state")
-    else:
+    elif damage == "emptied_shadow_table":
         first.db.execute("DELETE FROM knowledge_trigram_data")
+    else:  # no SQLite can open, hence DROP, the table after this
+        first.db.execute("DELETE FROM knowledge_trigram_config")
     first.db.commit()
     first.db.close()
     fresh = sqlite3.connect(tmp_path / "memory.db")

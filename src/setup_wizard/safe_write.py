@@ -6,7 +6,7 @@ permissions only after its content is complete; no step ever widens a file's mod
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -43,12 +43,21 @@ def list_backups(path: Path) -> list[Path]:
 
 
 def make_backup(path: Path, now: datetime | None = None) -> Path:
-    """Copy ``path`` next to itself as ``<name>.tam-backup-<UTC timestamp>`` with the same permissions."""
-    stamp = (now or datetime.now(UTC)).strftime(BACKUP_TIME_FORMAT)
-    destination = path.with_name(path.name + BACKUP_INFIX + stamp)
+    """Copy ``path`` next to itself as ``<name>.tam-backup-<UTC timestamp>`` with the same permissions.
+
+    Two backups can fall on one clock reading (Windows ticks about every 15 ms): the later one takes the
+    next free microsecond, so no backup is overwritten and the names keep sorting by age.
+    """
+    moment = now or datetime.now(UTC)
     data = path.read_bytes()
     mode = path.stat().st_mode & PERMISSION_BITS
-    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+    while True:
+        destination = path.with_name(path.name + BACKUP_INFIX + moment.strftime(BACKUP_TIME_FORMAT))
+        try:
+            descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+            break
+        except FileExistsError:
+            moment += timedelta(microseconds=1)
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)

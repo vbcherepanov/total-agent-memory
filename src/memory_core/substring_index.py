@@ -211,8 +211,9 @@ def ensure_index(db: sqlite3.Connection) -> bool:
 
     Creates it empty (the backfill fills it) when it, its state or its triggers are missing, and
     when it does not answer a query. A failing AFTER trigger aborts the write that fired it, so
-    when the index cannot be made usable the triggers are dropped: saves must survive it. The
-    error is re-raised for the caller to report.
+    when the index cannot be made usable the triggers are dropped: saves must survive it. Its
+    state goes with them, so `is_complete` is False and callers keep the LIKE scan. The error is
+    re-raised for the caller to report.
     """
     if not trigram_supported():
         return False
@@ -229,6 +230,7 @@ def ensure_index(db: sqlite3.Connection) -> bool:
         try:
             for trigger in TRIGRAM_TRIGGERS:
                 db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            db.execute(f"DROP TABLE IF EXISTS {STATE_TABLE}")
             db.commit()
         except sqlite3.Error:
             db.rollback()

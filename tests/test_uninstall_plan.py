@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -166,7 +167,7 @@ def test_executing_removes_exactly_the_listed_items(world):
         if step.kind in ("launchd-agent", "systemd-unit", "file"):
             expected.add(str(Path(step.target).relative_to(world.home.parent)))
         elif step.kind in ("directory", "hook-runtime"):
-            expected |= {k for k in before if k.startswith(str(Path(step.target).relative_to(world.home.parent)) + "/")}
+            expected |= {k for k in before if k.startswith(str(Path(step.target).relative_to(world.home.parent)) + os.sep)}
     assert removed == expected
     changed = {k for k in after if k in before and after[k][0] != before[k][0]}
     assert changed == {str((world.home / ".cursor" / "mcp.json").relative_to(world.home.parent)),

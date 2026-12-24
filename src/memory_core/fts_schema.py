@@ -84,6 +84,8 @@ END;
 """
 
 TRIGRAM_TRIGGERS = ("k_trg_i", "k_trg_u", "k_trg_d")
+# Tables FTS5 keeps behind a virtual table, as `<table>_<suffix>`.
+FTS5_SHADOW_SUFFIXES = ("data", "idx", "docsize", "config", "content")
 
 
 def project_token(project: str) -> str:
@@ -107,11 +109,35 @@ def recreate_knowledge_fts(db: sqlite3.Connection) -> None:
     db.commit()
 
 
+def _drop_virtual_table(db: sqlite3.Connection, name: str) -> None:
+    """Drop the FTS5 table `name`, also when its shadow tables are damaged.
+
+    DROP TABLE opens the virtual table first, so on a table whose constructor fails it raises
+    "vtable constructor failed" (every damage before SQLite 3.47, a damaged `_config` after it).
+    Then the table's schema row is deleted directly, which leaves its shadow tables as ordinary
+    tables that DROP TABLE removes. Commits when it takes that path.
+    """
+    try:
+        db.execute(f"DROP TABLE IF EXISTS {name}")
+        return
+    except sqlite3.Error:
+        db.commit()
+    db.execute("PRAGMA writable_schema = ON")
+    try:
+        db.execute("DELETE FROM sqlite_master WHERE type = 'table' AND name = ?", (name,))
+        db.commit()
+    finally:
+        db.execute("PRAGMA writable_schema = RESET")
+    for suffix in FTS5_SHADOW_SUFFIXES:
+        db.execute(f"DROP TABLE IF EXISTS {name}_{suffix}")
+    db.commit()
+
+
 def drop_knowledge_trigram(db: sqlite3.Connection) -> None:
-    """Drop the substring index with its triggers and state; tolerates any part being gone."""
+    """Drop the substring index with its triggers and state; tolerates any part being gone or damaged."""
     for trigger in TRIGRAM_TRIGGERS:
         db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-    db.execute("DROP TABLE IF EXISTS knowledge_trigram")
+    _drop_virtual_table(db, "knowledge_trigram")
     db.execute("DROP TABLE IF EXISTS knowledge_trigram_state")
 
 
