@@ -17,6 +17,8 @@
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg)](https://github.com/vbcherepanov/total-agent-memory/pkgs/container/total-agent-memory)
 [![MCP](https://img.shields.io/badge/MCP-2026--07--28-blue.svg)](https://modelcontextprotocol.io)
 [![许可证](https://img.shields.io/badge/license-MIT-fa4.svg)](LICENSE)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-vbcherepanov-total-agent-memory-5f0c163d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-vbcherepanov-total-agent-memory-5f0c163d)
+
 
 total-agent-memory（TAM）是面向 AI 编程 Agent 的开源记忆服务器。
 编程 Agent 在每次会话开始时通常无法记住之前的内容，用户因此需要反复说明决策、修复方案和项目约定。
