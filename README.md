@@ -19,6 +19,8 @@ English | [简体中文](README.zh-CN.md)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg)](https://github.com/vbcherepanov/total-agent-memory/pkgs/container/total-agent-memory)
 [![MCP](https://img.shields.io/badge/MCP-2026--07--28-blue.svg)](https://modelcontextprotocol.io)
 [![License](https://img.shields.io/badge/license-MIT-fa4.svg)](LICENSE)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-vbcherepanov-total-agent-memory-5f0c163d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-vbcherepanov-total-agent-memory-5f0c163d)
+
 
 total-agent-memory (TAM) is an open-source memory server for AI coding agents.
 Coding agents start every session without memory of earlier ones, so decisions,
