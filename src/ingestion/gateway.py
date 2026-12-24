@@ -17,9 +17,9 @@ import urllib.request
 from urllib.parse import urlsplit
 import uuid
 from datetime import datetime, timezone
-from html.parser import HTMLParser
 from typing import Any
 
+from html_text import html_to_text
 from ingestion.chunker import SemanticChunker
 from ingestion.enricher import MetadataEnricher
 from ingestion.extractor import ConceptExtractor
@@ -45,37 +45,9 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
-class _SimpleHTMLStripper(HTMLParser):
-    """Minimal HTML tag stripper — extracts visible text from HTML."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._parts: list[str] = []
-        self._skip: bool = False
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style", "noscript"):
-            self._skip = True
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "noscript"):
-            self._skip = False
-        if tag in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr"):
-            self._parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if not self._skip:
-            self._parts.append(data)
-
-    def get_text(self) -> str:
-        return "".join(self._parts).strip()
-
-
 def _strip_html(html: str) -> str:
     """Strip HTML tags and return plain text."""
-    parser = _SimpleHTMLStripper()
-    parser.feed(html)
-    return parser.get_text()
+    return html_to_text(html)
 
 
 class IngestGateway:

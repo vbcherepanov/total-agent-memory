@@ -30,6 +30,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from background_writes import save_background_knowledge  # noqa: E402
+from html_text import html_to_line  # noqa: E402
 from paths import memory_dir  # noqa: E402
 from tool_support import make_ssl_context, ollama_generate  # noqa: E402
 
@@ -408,11 +409,7 @@ def _fetch_url(url: str, max_chars: int = 3000) -> str:
         ctx = _make_ssl_context()
         with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
             html = resp.read().decode("utf-8", errors="ignore")[:50000]
-        text = re.sub(r"<script[^>]*>.*?</script>", "", html, flags=re.DOTALL)
-        text = re.sub(r"<style[^>]*>.*?</style>", "", text, flags=re.DOTALL)
-        text = re.sub(r"<[^>]+>", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()
-        return text[:max_chars]
+        return html_to_line(html)[:max_chars]
     except Exception as e:
         LOG(f"Fetch error ({url[:60]}): {e}")
         return ""

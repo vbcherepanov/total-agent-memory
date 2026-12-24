@@ -216,8 +216,9 @@ def _web_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
 
 def _fetch_and_summarize(url: str, max_chars: int = 5000) -> str:
     """Fetch URL content, strip HTML, truncate to max_chars."""
-    import html as _html
     import urllib.request
+
+    from html_text import html_to_line
 
     ctx = _make_ssl_context()
     req = urllib.request.Request(
@@ -233,12 +234,7 @@ def _fetch_and_summarize(url: str, max_chars: int = 5000) -> str:
         LOG(f"fetch_and_summarize error for {url}: {e}")
         return ""
 
-    text = re.sub(r"<script[^>]*>.*?</script>", " ", raw, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = _html.unescape(text)
-    return text[:max_chars]
+    return html_to_line(raw)[:max_chars]
 
 
 # ---------------------------------------------------------------------------

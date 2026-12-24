@@ -323,8 +323,7 @@ def web_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
 
 def fetch_and_summarize(url: str, max_chars: int = 5000) -> str:
     """Fetch URL content, strip HTML, truncate to max_chars. Returns plain text."""
-    import html as _html
-    import re as _re
+    from html_text import html_to_line
     ctx = _make_ssl_context()
     req = urllib.request.Request(
         url,
@@ -340,14 +339,7 @@ def fetch_and_summarize(url: str, max_chars: int = 5000) -> str:
         LOG(f"fetch_and_summarize error for {url}: {e}")
         return ""
 
-    # Strip HTML tags (simple approach)
-    text = _re.sub(r"<script[^>]*>.*?</script>", " ", raw, flags=_re.DOTALL | _re.IGNORECASE)
-    text = _re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=_re.DOTALL | _re.IGNORECASE)
-    text = _re.sub(r"<[^>]+>", " ", text)
-    # Collapse whitespace and decode HTML entities
-    text = _re.sub(r"\s+", " ", text).strip()
-    text = _html.unescape(text)
-    return text[:max_chars]
+    return html_to_line(raw)[:max_chars]
 
 
 # ---------------------------------------------------------------------------
