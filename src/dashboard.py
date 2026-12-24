@@ -138,6 +138,7 @@ def request_rejection(host: str | None, origin: str | None,
 # Third-party browser libraries are vendored here and served same-origin, so the
 # pages never load remote code next to the user's memory (see THIRD-PARTY-LICENSES.md).
 STATIC_DIR = (Path(__file__).resolve().parent / "dashboard_static").resolve()
+STATIC_ROOT = os.path.realpath(STATIC_DIR)
 STATIC_URL_PREFIX = "/static/"
 STATIC_CONTENT_TYPES: dict[str, str] = {
     ".js": "text/javascript; charset=utf-8",
@@ -4380,12 +4381,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _send_static(self, rel_path: str) -> None:
         """Serve a vendored asset from STATIC_DIR; anything outside it is a 404."""
-        target = (STATIC_DIR / rel_path).resolve()
-        content_type = STATIC_CONTENT_TYPES.get(target.suffix)
-        if content_type is None or not target.is_relative_to(STATIC_DIR) or not target.is_file():
+        resolved = os.path.realpath(os.path.join(STATIC_ROOT, rel_path))
+        content_type = STATIC_CONTENT_TYPES.get(os.path.splitext(resolved)[1])
+        if content_type is None or not resolved.startswith(STATIC_ROOT + os.sep) or not os.path.isfile(resolved):
             self._send_error(404, "Not found")
             return
-        body = target.read_bytes()
+        with open(resolved, "rb") as handle:
+            body = handle.read()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))

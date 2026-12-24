@@ -341,3 +341,19 @@ def test_stop_group_on_windows_breaks_then_kills_the_tree(monkeypatch):
     rg.stop_group(Child(), grace_s=0.01)
     assert sent == [signal.CTRL_BREAK_EVENT]
     assert ran == [["taskkill", "/T", "/F", "/PID", "4242"]]
+
+
+def test_stub_reads_the_ama_judge_prompt_without_a_regular_expression():
+    from tam_bench_common.stub_openai import ama_judge_answers, reply_for
+
+    def prompt(reference: str, predicted: str) -> str:
+        return (f"Question: q\n\nReference Answer: {reference}\n\nPredicted Answer: {predicted}"
+                "\n\nIs the predicted answer correct? Answer yes or no.")
+
+    assert ama_judge_answers(prompt("blue\n\nsky", "the sky is blue")) == ("blue\n\nsky", "the sky is blue")
+    assert reply_for(prompt("the red door", "the red door")) == "yes"
+    assert reply_for(prompt("the red door", "a green window")) == "no"
+    assert ama_judge_answers("Reference Answer: only a reference") is None
+    assert ama_judge_answers("Reference Answer: a\n\nPredicted Answer: b") is None
+    repeated = "Reference Answer: " * 20000
+    assert ama_judge_answers(repeated) is None

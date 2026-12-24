@@ -49,6 +49,9 @@ A release that removes noise a store collects over months of use, makes backgrou
 - **Semantic search did not see a tag change until the next restart or write of another kind.** The store revision now changes when a record's tags change (migration 062).
 - **The HTTP transport's Host check follows MCP SDK 2.4.** The guard used with SDK releases that have no check of their own accepted `localhost:` with an empty or non-numeric port and compared case-sensitively. It now requires a numeric port and ignores case, as the SDK does.
 
+- Fetched web pages are turned into text with the HTML parser instead of regular expressions, so a script or style block written as `<SCRIPT>` or `</script >` no longer leaks into a summary.
+- The dashboard resolves a static file path and checks it against the asset folder as one normalised string; a folder setting is checked for an absolute path without touching the file system.
+
 ### Removed
 
 - The manuscript in `paper/` and the workflow that built its PDF. The architecture figure moved to `docs/assets/`. The Zenodo preprint stays the citable description of the software.

@@ -217,7 +217,7 @@ def validate_value(spec: SettingSpec, value: str) -> str:
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password \
                 or parts.query or parts.fragment:
             raise SettingError(f"{spec.key}: expected an http(s) URL without credentials or query")
-    if spec.kind == "path" and not Path(value).expanduser().is_absolute():
+    if spec.kind == "path" and not os.path.isabs(os.path.expanduser(value)):
         raise SettingError(f"{spec.key}: expected an absolute folder path")
     return value
 

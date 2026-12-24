@@ -36,7 +36,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tam_bench_common.budget_proxy import parse_env_file
 
-AMA_JUDGE = re.compile(r"Reference Answer: (.*?)\n\nPredicted Answer: (.*?)\n\nIs the predicted answer correct\?", re.DOTALL)
+AMA_REFERENCE = "Reference Answer: "
+AMA_PREDICTED = "\n\nPredicted Answer: "
+AMA_VERDICT = "\n\nIs the predicted answer correct?"
 AMA_STEPS = re.compile(r"## Retrieved trajectory steps \(in trajectory order\)\n(.*?)(?:\n\n## Questions|\Z)", re.DOTALL)
 LME_JUDGE_MARKER = '"label": 0 or 1'
 SIMULATED_REASONING_TOKENS = 64
@@ -55,10 +57,21 @@ def token_f1(predicted: str, reference: str) -> float:
     return 2 * precision * recall / (precision + recall)
 
 
+def ama_judge_answers(prompt: str) -> tuple[str, str] | None:
+    """`(reference, predicted)` of an AMA-Bench judge prompt, or None for any other prompt."""
+    _, found, rest = prompt.partition(AMA_REFERENCE)
+    reference, has_prediction, rest = rest.partition(AMA_PREDICTED)
+    predicted, has_verdict, _ = rest.partition(AMA_VERDICT)
+    if not (found and has_prediction and has_verdict):
+        return None
+    return reference, predicted
+
+
 def reply_for(prompt: str) -> str:
-    judge = AMA_JUDGE.search(prompt)
+    judge = ama_judge_answers(prompt)
     if judge:
-        return "yes" if token_f1(judge.group(2), judge.group(1)) >= 0.5 else "no"
+        reference, predicted = judge
+        return "yes" if token_f1(predicted, reference) >= 0.5 else "no"
     if LME_JUDGE_MARKER in prompt:
         return json.dumps({"label": 0, "reason": "stub"})
     steps = AMA_STEPS.search(prompt)

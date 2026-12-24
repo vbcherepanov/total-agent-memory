@@ -159,3 +159,16 @@ def test_mode_bits_are_ignored_off_posix(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "POSIX", False)
     assert paths.exposed_to_others(key) is False
     assert local_settings.LocalSettings(tmp_path, {}).overrides() == {"OPENAI_API_KEY": KEY}
+
+
+def test_a_folder_setting_must_be_an_absolute_path_after_home_expansion():
+    from settings_catalog import LOCAL_CATALOG, validate_value
+
+    spec = next(item for item in LOCAL_CATALOG if item.key == "TAM_MODEL_CACHE")
+    home_relative = os.path.join("~", "models")
+    absolute = os.path.join(os.path.expanduser("~"), "models")
+    assert validate_value(spec, absolute) == absolute
+    assert validate_value(spec, home_relative) == home_relative
+    for relative in ("models", os.path.join("..", "models"), os.path.join(".", "cache")):
+        with pytest.raises(SettingError, match="absolute folder path"):
+            validate_value(spec, relative)
